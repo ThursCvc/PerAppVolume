@@ -6,7 +6,6 @@ import android.content.SharedPreferences
 object PrefsKeys {
     const val GROUP = "per_app_volume"
     const val ENABLED = "enabled"
-    const val RESTORE_VOLUME = "restore_volume"
     const val DEFAULT_PERCENT = 0
 
     fun volumeKey(packageName: String) = "volume_$packageName"
@@ -14,6 +13,10 @@ object PrefsKeys {
     fun appEnabledKey(packageName: String) = "app_enabled_$packageName"
 
     fun rememberKey(packageName: String) = "remember_$packageName"
+
+    fun backgroundReadKey(packageName: String) = "background_read_$packageName"
+
+    fun restoreKey(packageName: String) = "restore_$packageName"
 }
 
 object UiPrefs {

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -149,7 +151,7 @@ internal fun ConfigPage(
         if (apps.isEmpty()) {
             item {
                 Text(
-                    text = "暂无应用",
+                    text = "还没有添加应用\n点击上方“添加应用”开始",
                     fontSize = 14.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier
@@ -197,6 +199,35 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
             prefs?.getBoolean(PrefsKeys.rememberKey(app.packageName), false) ?: false,
         )
     }
+    var readOnBackground by remember(app.packageName, prefs, refreshKey) {
+        mutableStateOf(
+            prefs?.getBoolean(PrefsKeys.backgroundReadKey(app.packageName), false) ?: false,
+        )
+    }
+    var restoreOnExit by remember(app.packageName, prefs, refreshKey) {
+        mutableStateOf(
+            prefs?.getBoolean(PrefsKeys.restoreKey(app.packageName), false) ?: false,
+        )
+    }
+    LaunchedEffect(rememberEnabled) {
+        if (rememberEnabled && !readOnBackground) {
+            readOnBackground = true
+            prefs?.edit()
+                ?.putBoolean(PrefsKeys.backgroundReadKey(app.packageName), true)
+                ?.apply()
+        }
+    }
+
+    val titleColor = if (appEnabled) {
+        MiuixTheme.colorScheme.onSurface
+    } else {
+        MiuixTheme.colorScheme.disabledOnSurface
+    }
+    val secondaryColor = if (appEnabled) {
+        MiuixTheme.colorScheme.onSurfaceVariantSummary
+    } else {
+        MiuixTheme.colorScheme.disabledOnSurface
+    }
 
     DisposableEffect(app.packageName) {
         val receiver = object : BroadcastReceiver() {
@@ -243,6 +274,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                         contentDescription = null,
                         modifier = Modifier
                             .size(40.dp)
+                            .alpha(if (appEnabled) 1f else 0.38f)
                             .clip(RoundedCornerShape(10.dp)),
                         contentScale = ContentScale.Crop,
                     )
@@ -250,6 +282,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                     Box(
                         modifier = Modifier
                             .size(40.dp)
+                            .alpha(if (appEnabled) 1f else 0.38f)
                             .clip(RoundedCornerShape(10.dp))
                             .background(MiuixTheme.colorScheme.surfaceContainerHigh),
                     )
@@ -262,6 +295,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                         text = app.label,
                         fontSize = 17.sp,
                         fontWeight = FontWeight(550),
+                        color = titleColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -269,7 +303,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                         text = app.packageName,
                         fontSize = 12.sp,
                         fontWeight = FontWeight(550),
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        color = secondaryColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -279,7 +313,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                     text = "$percent%",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    color = secondaryColor,
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Switch(
@@ -319,7 +353,24 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                     }
                 },
                 valueRange = 0f..100f,
+                enabled = appEnabled && !rememberEnabled,
                 modifier = Modifier.fillMaxWidth(),
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = if (rememberEnabled) {
+                    "滑块会跟随应用内调整的音量变化"
+                } else {
+                    "打开应用时使用此音量"
+                },
+                fontSize = 12.sp,
+                color = if (appEnabled && !rememberEnabled) {
+                    secondaryColor
+                } else {
+                    MiuixTheme.colorScheme.disabledOnSurface
+                },
             )
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -330,34 +381,119 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "记住应用内音量",
-                        fontSize = 15.sp,
+                        text = "记住应用音量",
+                        fontSize = 16.sp,
                         fontWeight = FontWeight(550),
+                        color = titleColor,
                     )
                     Text(
-                        text = "下次进入时恢复上次调整的音量",
-                        fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        text = "再次进入时恢复上次在应用内调整的音量",
+                        fontSize = 11.sp,
+                        color = secondaryColor,
                     )
                 }
                 Checkbox(
                     state = if (rememberEnabled) ToggleableState.On else ToggleableState.Off,
+                    enabled = appEnabled,
                     onClick = {
-                        val value = !rememberEnabled
-                        rememberEnabled = value
-                        val editor = prefs?.edit()
-                        if (editor != null) {
-                            editor.putBoolean(PrefsKeys.rememberKey(app.packageName), value)
-                            if (value) {
-                                val remembered = RememberStore.get(context, app.packageName)
-                                if (remembered in 0..100) {
-                                    percent = remembered
-                                    editor.putInt(key, remembered)
+                        if (appEnabled) {
+                            val value = !rememberEnabled
+                            rememberEnabled = value
+                            val editor = prefs?.edit()
+                            if (editor != null) {
+                                editor.putBoolean(PrefsKeys.rememberKey(app.packageName), value)
+                                // Remembering is the parent behavior: when it is
+                                // enabled, background returns must read the
+                                // remembered value too.
+                                editor.putBoolean(
+                                    PrefsKeys.backgroundReadKey(app.packageName),
+                                    value,
+                                )
+                                if (value) {
+                                    readOnBackground = true
+                                    val remembered = RememberStore.get(context, app.packageName)
+                                    if (remembered in 0..100) {
+                                        percent = remembered
+                                        editor.putInt(key, remembered)
+                                    }
+                                } else {
+                                    readOnBackground = false
+                                    RememberStore.remove(context, app.packageName)
                                 }
-                            } else {
-                                RememberStore.remove(context, app.packageName)
+                                editor.apply()
                             }
-                            editor.apply()
+                        }
+                    },
+                )
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            val childEnabled = appEnabled && !rememberEnabled
+            val childTitleColor = if (childEnabled) titleColor else MiuixTheme.colorScheme.disabledOnSurface
+            val childSecondaryColor = if (childEnabled) secondaryColor else MiuixTheme.colorScheme.disabledOnSurface
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "切回应用时重新应用音量",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight(550),
+                        color = childTitleColor,
+                    )
+                    Text(
+                        text = "从最近任务进入时重新读取音量配置",
+                        fontSize = 11.sp,
+                        color = childSecondaryColor,
+                    )
+                }
+                Checkbox(
+                    state = if (readOnBackground) ToggleableState.On else ToggleableState.Off,
+                    enabled = childEnabled,
+                    onClick = {
+                        if (childEnabled) {
+                            val value = !readOnBackground
+                            readOnBackground = value
+                            prefs?.edit()
+                                ?.putBoolean(PrefsKeys.backgroundReadKey(app.packageName), value)
+                                ?.apply()
+                        }
+                    },
+                )
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "退出后恢复原音量",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight(550),
+                        color = titleColor,
+                    )
+                    Text(
+                        text = "离开应用后还原系统音量",
+                        fontSize = 11.sp,
+                        color = secondaryColor,
+                    )
+                }
+                Checkbox(
+                    state = if (restoreOnExit) ToggleableState.On else ToggleableState.Off,
+                    enabled = appEnabled,
+                    onClick = {
+                        if (appEnabled) {
+                            val value = !restoreOnExit
+                            restoreOnExit = value
+                            prefs?.edit()
+                                ?.putBoolean(PrefsKeys.restoreKey(app.packageName), value)
+                                ?.apply()
                         }
                     },
                 )

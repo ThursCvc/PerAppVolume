@@ -18,8 +18,8 @@ android {
         applicationId = "io.github.thurscvc.perappvolume"
         minSdk = 33
         targetSdk = 37
-        versionCode = 45
-        versionName = "2.0.0"
+        versionCode = 46
+        versionName = "2.1.0"
     }
 
     buildFeatures {
@@ -68,6 +68,7 @@ dependencies {
     implementation(libs.miuix.preference)
     implementation(libs.miuix.icons)
     implementation(libs.miuix.glass)
+    implementation(libs.miuix.nav)
 
     compileOnly(libs.libxposed.api)
     implementation(libs.libxposed.service)

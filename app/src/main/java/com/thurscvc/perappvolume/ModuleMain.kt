@@ -28,6 +28,7 @@ class ModuleMain : XposedModule() {
 
     @Volatile
     private var restoreOnExit = false
+    private var activePackage: String? = null
 
     @Volatile
     private var savedVolume: Int? = null
@@ -35,9 +36,11 @@ class ModuleMain : XposedModule() {
 
     private var remotePrefs: SharedPreferences? = null
     private var prefsListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private var pendingApply = false
 
     private val hookInstalled = AtomicBoolean(false)
     private val inForeground = AtomicBoolean(false)
+    private var hasLaunched = false
     private var activeActivity: WeakReference<Activity>? = null
     private var rememberRunnable: Runnable? = null
 
@@ -81,6 +84,8 @@ class ModuleMain : XposedModule() {
             }
         }
         prefsListener = null
+        pendingApply = false
+        hasLaunched = false
         handler.removeCallbacks(leaveForeground)
         return true
     }
@@ -89,6 +94,8 @@ class ModuleMain : XposedModule() {
         param.oldHookHandles.forEach { it.unhook() }
         hookInstalled.set(false)
         inForeground.set(false)
+        pendingApply = false
+        hasLaunched = false
 
         val packageName = param.processName.substringBefore(":")
         runCatching { installHooks() }
@@ -109,8 +116,22 @@ class ModuleMain : XposedModule() {
         val onPause = activityClass.getDeclaredMethod("onPause").apply {
             isAccessible = true
         }
+        val onStop = activityClass.getDeclaredMethod("onStop").apply {
+            isAccessible = true
+        }
+        val onPostResume = activityClass.getDeclaredMethod("onPostResume").apply {
+            isAccessible = true
+        }
 
         hook(onResume).intercept { chain ->
+            val result = chain.proceed()
+            onActivityResumed(chain.thisObject as? Activity)
+            result
+        }
+
+        // Some OEM activity subclasses do not pass through the expected
+        // onResume hook. onPostResume is a cheap second entry point.
+        hook(onPostResume).intercept { chain ->
             val result = chain.proceed()
             onActivityResumed(chain.thisObject as? Activity)
             result
@@ -120,6 +141,48 @@ class ModuleMain : XposedModule() {
             val activity = chain.thisObject as? Activity
             val result = chain.proceed()
             onActivityPaused(activity)
+            result
+        }
+
+        // onPause is not always delivered before HyperOS freezes the
+        // process. onStop is a second, independent chance to schedule the
+        // restore; a following resume cancels it.
+        hook(onStop).intercept { chain ->
+            val activity = chain.thisObject as? Activity
+            val result = chain.proceed()
+            if (activity != null && !activity.isChangingConfigurations) {
+                handler.removeCallbacks(leaveForeground)
+                handler.postDelayed(leaveForeground, 700L)
+            }
+            result
+        }
+
+        // Screen wake can bring an already-resumed activity back to the
+        // foreground without a fresh onResume. Re-apply when its window
+        // regains focus (usually during unlock).
+        val onWindowFocusChanged = activityClass.getDeclaredMethod(
+            "onWindowFocusChanged",
+            Boolean::class.javaPrimitiveType,
+        ).apply {
+            isAccessible = true
+        }
+        hook(onWindowFocusChanged).intercept { chain ->
+            val hasFocus = chain.getArg(0) as? Boolean == true
+            val result = chain.proceed()
+            if (hasFocus) {
+                val activity = chain.thisObject as? Activity
+                if (activity != null) {
+                    activeActivity = WeakReference(activity)
+                    inForeground.set(true)
+                    val readOnBackground = remotePrefs?.getBoolean(
+                        PrefsKeys.backgroundReadKey(activity.packageName),
+                        false,
+                    ) == true
+                    if (readOnBackground) {
+                        applyVolume(activity)
+                    }
+                }
+            }
             result
         }
 
@@ -143,12 +206,24 @@ class ModuleMain : XposedModule() {
     }
 
     private fun onActivityResumed(activity: Activity?) {
-        if (activity == null || !enabled) return
+        if (activity == null) return
 
         activeActivity = WeakReference(activity)
         handler.removeCallbacks(leaveForeground)
+        val firstEntry = !hasLaunched
+        hasLaunched = true
+        if (!enabled) {
+            inForeground.set(true)
+            return
+        }
         if (inForeground.compareAndSet(false, true)) {
-            applyVolume(activity)
+            val readOnBackground = remotePrefs?.getBoolean(
+                PrefsKeys.backgroundReadKey(activity.packageName),
+                false,
+            ) == true
+            if (firstEntry || readOnBackground) {
+                applyVolume(activity)
+            }
         }
     }
 
@@ -171,6 +246,8 @@ class ModuleMain : XposedModule() {
 
     private fun saveRememberedVolume(activity: Activity) {
         val prefs = remotePrefs ?: return
+        if (!prefs.getBoolean(PrefsKeys.ENABLED, true)) return
+        if (!prefs.getBoolean(PrefsKeys.appEnabledKey(activity.packageName), true)) return
         if (!prefs.getBoolean(PrefsKeys.rememberKey(activity.packageName), false)) {
             return
         }
@@ -211,13 +288,15 @@ class ModuleMain : XposedModule() {
     private fun loadPrefs(packageName: String) {
         val percentKey = PrefsKeys.volumeKey(packageName)
         val appEnabledKey = PrefsKeys.appEnabledKey(packageName)
+        val restoreKey = PrefsKeys.restoreKey(packageName)
+        activePackage = packageName
 
         runCatching {
             val prefs = getRemotePreferences(PrefsKeys.GROUP)
             remotePrefs = prefs
             enabled = prefs.getBoolean(PrefsKeys.ENABLED, true) &&
                 prefs.getBoolean(appEnabledKey, true)
-            restoreOnExit = prefs.getBoolean(PrefsKeys.RESTORE_VOLUME, false)
+            restoreOnExit = prefs.getBoolean(restoreKey, false)
             targetPercent = prefs.getInt(percentKey, PrefsKeys.DEFAULT_PERCENT)
                 .coerceIn(0, 100)
 
@@ -233,12 +312,8 @@ class ModuleMain : XposedModule() {
                             prefs.getBoolean(appEnabledKey, true)
                     }
 
-                    PrefsKeys.RESTORE_VOLUME -> {
-                        restoreOnExit = prefs.getBoolean(PrefsKeys.RESTORE_VOLUME, false)
-                        if (!restoreOnExit) {
-                            savedVolume = null
-                            audioContext = null
-                        }
+                    restoreKey -> {
+                        restoreOnExit = prefs.getBoolean(restoreKey, false)
                     }
 
                     percentKey -> {
@@ -252,6 +327,12 @@ class ModuleMain : XposedModule() {
             prefs.registerOnSharedPreferenceChangeListener(listener)
 
             log(Log.INFO, TAG, "prefs $packageName = $targetPercent% enabled=$enabled")
+            if (pendingApply || inForeground.get()) {
+                activeActivity?.get()?.let { activity ->
+                    pendingApply = false
+                    applyVolume(activity)
+                }
+            }
         }.onFailure {
             remotePrefs = null
             enabled = true
@@ -265,31 +346,37 @@ class ModuleMain : XposedModule() {
             // RemotePreferences listeners are not always delivered between
             // secondary-user processes. Re-read the current value on every
             // resume so slider changes take effect without restarting the app.
+            val prefs = remotePrefs
+            if (prefs == null) {
+                pendingApply = true
+                return
+            }
             val key = PrefsKeys.volumeKey(activity.packageName)
             var effectivePercent = targetPercent
-            remotePrefs?.let { prefs ->
-                targetPercent = prefs.getInt(key, PrefsKeys.DEFAULT_PERCENT).coerceIn(0, 100)
-                restoreOnExit = prefs.getBoolean(PrefsKeys.RESTORE_VOLUME, false)
-                enabled = prefs.getBoolean(PrefsKeys.ENABLED, true) &&
-                    prefs.getBoolean(PrefsKeys.appEnabledKey(activity.packageName), true)
+            targetPercent = prefs.getInt(key, PrefsKeys.DEFAULT_PERCENT).coerceIn(0, 100)
+            restoreOnExit = prefs.getBoolean(
+                PrefsKeys.restoreKey(activity.packageName),
+                false,
+            )
+            enabled = prefs.getBoolean(PrefsKeys.ENABLED, true) &&
+                prefs.getBoolean(PrefsKeys.appEnabledKey(activity.packageName), true)
 
-                val remember = prefs.getBoolean(
-                    PrefsKeys.rememberKey(activity.packageName),
-                    false,
-                )
-                val remembered = if (remember) {
-                    activity.getSharedPreferences(
-                        REMEMBER_STORE,
-                        Context.MODE_PRIVATE,
-                    ).getInt(activity.packageName, -1)
-                } else {
-                    -1
-                }
-                effectivePercent = if (remember && remembered in 0..100) {
-                    remembered
-                } else {
-                    targetPercent
-                }
+            val remember = prefs.getBoolean(
+                PrefsKeys.rememberKey(activity.packageName),
+                false,
+            )
+            val remembered = if (remember) {
+                activity.getSharedPreferences(
+                    REMEMBER_STORE,
+                    Context.MODE_PRIVATE,
+                ).getInt(activity.packageName, -1)
+            } else {
+                -1
+            }
+            effectivePercent = if (remember && remembered in 0..100) {
+                remembered
+            } else {
+                targetPercent
             }
 
             if (!enabled) return
@@ -302,8 +389,12 @@ class ModuleMain : XposedModule() {
             val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
 
             audioContext = activity.applicationContext
+            activePackage = activity.packageName
 
-            if (restoreOnExit && savedVolume == null) {
+            // Capture the original volume on every first entry, even when
+            // restore is still off. The user may enable it while the app is
+            // already in the foreground.
+            if (savedVolume == null) {
                 savedVolume = current
             }
 
@@ -321,7 +412,19 @@ class ModuleMain : XposedModule() {
     }
 
     private fun restoreOriginalVolume() {
-        if (!restoreOnExit) return
+        val packageName = activePackage
+        val shouldRestore = if (packageName != null) {
+            remotePrefs?.getBoolean(PrefsKeys.restoreKey(packageName), false)
+                ?: restoreOnExit
+        } else {
+            restoreOnExit
+        }
+        if (!shouldRestore) {
+            savedVolume = null
+            audioContext = null
+            return
+        }
+
         val original = savedVolume ?: return
         val context = audioContext ?: return
 

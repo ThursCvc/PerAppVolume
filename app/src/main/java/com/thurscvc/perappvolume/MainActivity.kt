@@ -4,13 +4,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -29,12 +22,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -52,9 +42,21 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Home
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.icon.extended.Tune
+import top.yukonga.miuix.kmp.nav.core.NavDisplay
+import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
+import top.yukonga.miuix.kmp.nav.core.NavKey
+import top.yukonga.miuix.kmp.nav.core.navBackStackOf
+import top.yukonga.miuix.kmp.nav.core.rememberNavSystemCornerRadius
+import top.yukonga.miuix.kmp.nav.transition.NavTransitions
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
+
+private sealed interface Route : NavKey {
+    data object Main : Route
+    data object AddApp : Route
+    data object About : Route
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -82,7 +84,6 @@ private fun VolumeApp() {
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var refreshKey by remember { mutableIntStateOf(0) }
-    var addAppOpen by remember { mutableStateOf(false) }
     var glassEnabled by remember {
         mutableStateOf(uiPrefs.getBoolean(UiPrefs.GLASS, true))
     }
@@ -90,10 +91,11 @@ private fun VolumeApp() {
         mutableStateOf(uiPrefs.getBoolean(UiPrefs.TOP_BAR_BLUR, false))
     }
 
-    val menuProgress by animateFloatAsState(
-        targetValue = if (addAppOpen) 1f else 0f,
-        animationSpec = tween(300),
-    )
+    val backStack = remember { navBackStackOf(Route.Main) }
+
+    BackHandler(enabled = backStack.size > 1) {
+        backStack.removeLastOrNull()
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val topAppBarState = rememberTopAppBarState()
@@ -121,15 +123,17 @@ private fun VolumeApp() {
         .asPaddingValues()
         .calculateBottomPadding()
     val contentBottom = navigationBottom + 96.dp
-
-    BackHandler(enabled = addAppOpen) {
-        addAppOpen = false
+    val systemCornerRadius = rememberNavSystemCornerRadius()
+    val navCornerRadius = if (systemCornerRadius > 0.dp) {
+        systemCornerRadius
+    } else {
+        28.dp
     }
 
     val tabs = listOf("首页", "配置", "设置")
     val icons = listOf(MiuixIcons.Home, MiuixIcons.Tune, MiuixIcons.Settings)
     val title = when (selectedTab) {
-        0 -> "音量调节"
+        0 -> "音量控制"
         1 -> "音量配置"
         else -> "设置"
     }
@@ -139,126 +143,121 @@ private fun VolumeApp() {
             .fillMaxSize()
             .background(background),
     ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer {
-                    scaleX = 1f - 0.02f * menuProgress
-                    scaleY = 1f - 0.02f * menuProgress
-                    translationX = -size.width * 0.06f * menuProgress
-                    alpha = 1f - 0.28f * menuProgress
-                }
-                .layerBackdrop(backdrop)
-                .background(background),
-        ) {
-            Scaffold(
-                topBar = {
-                    AppTopBar(
-                        title = title,
-                        scrollBehavior = scrollBehavior,
-                        background = background,
-                        blurred = topBarBlur,
-                        backdrop = backdrop,
-                    )
-                },
-                containerColor = Color.Transparent,
-            ) { innerPadding ->
-                val contentModifier = Modifier.nestedScroll(
-                    scrollBehavior.nestedScrollConnection,
-                )
-
-                when (selectedTab) {
-                    0 -> HomePage(
-                        modifier = contentModifier,
-                        topPadding = innerPadding.calculateTopPadding(),
-                        bottomSpace = contentBottom + 12.dp,
-                    )
-
-                    1 -> ConfigPage(
-                        modifier = contentModifier,
-                        topPadding = innerPadding.calculateTopPadding(),
-                        bottomSpace = contentBottom + 12.dp,
-                        refreshKey = refreshKey,
-                        onAddApp = { addAppOpen = true },
-                    )
-
-                    else -> SettingsPage(
-                        modifier = contentModifier,
-                        topPadding = innerPadding.calculateTopPadding(),
-                        bottomSpace = contentBottom + 12.dp,
-                        glassEnabled = glassEnabled,
-                        onGlassChange = { glassEnabled = it },
-                        topBarBlur = topBarBlur,
-                        onTopBarBlurChange = { topBarBlur = it },
-                    )
-                }
-            }
-        }
-
-        if (glassEnabled) {
-            GlassNavigationBar(
-                items = tabs.mapIndexed { index, label ->
-                    GlassNavigationItem(icons[index], label)
-                },
-                selectedIndex = selectedTab,
-                onSelect = { selectedTab = it },
-                backdrop = backdrop,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
-            )
-        } else {
-            NavigationBar(
-                modifier = Modifier.align(Alignment.BottomCenter),
-                showDivider = true,
-            ) {
-                tabs.forEachIndexed { index, label ->
-                    NavigationBarItem(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        icon = icons[index],
-                        label = label,
-                    )
-                }
-            }
-        }
-
-        if (menuProgress > 0f) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(Color.Black.copy(alpha = 0.24f * menuProgress)),
-            )
-        }
-
-        AnimatedVisibility(
-            visible = addAppOpen,
-            enter = slideInHorizontally(
-                animationSpec = tween(320),
-                initialOffsetX = { it },
-            ) + fadeIn(animationSpec = tween(180)),
-            exit = slideOutHorizontally(
-                animationSpec = tween(260),
-                targetOffsetX = { it },
-            ) + fadeOut(animationSpec = tween(140)),
+        NavDisplay(
+            backStack = backStack,
+            onBack = {
+                if (backStack.size > 1) backStack.removeLastOrNull()
+            },
+            transition = NavTransitions.MiuixDefault,
+            effects = NavDisplayEffects(
+                cornerClipRadius = navCornerRadius,
+                dimAmount = 0.5f,
+            ),
             modifier = Modifier.fillMaxSize(),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(
-                        RoundedCornerShape(
-                            topStart = 24.dp,
-                            bottomStart = 24.dp,
-                        ),
+            entry<Route.Main> {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .layerBackdrop(backdrop)
+                            .background(background),
+                    ) {
+                        Scaffold(
+                            topBar = {
+                                AppTopBar(
+                                    title = title,
+                                    scrollBehavior = scrollBehavior,
+                                    background = background,
+                                    blurred = topBarBlur,
+                                    backdrop = backdrop,
+                                )
+                            },
+                            containerColor = Color.Transparent,
+                        ) { innerPadding ->
+                            val contentModifier = Modifier.nestedScroll(
+                                scrollBehavior.nestedScrollConnection,
+                            )
+
+                            when (selectedTab) {
+                                0 -> HomePage(
+                                    modifier = contentModifier,
+                                    topPadding = innerPadding.calculateTopPadding(),
+                                    bottomSpace = contentBottom + 12.dp,
+                                )
+
+                                1 -> ConfigPage(
+                                    modifier = contentModifier,
+                                    topPadding = innerPadding.calculateTopPadding(),
+                                    bottomSpace = contentBottom + 12.dp,
+                                    refreshKey = refreshKey,
+                                    onAddApp = {
+                                        if (backStack.lastOrNull() != Route.AddApp) {
+                                            backStack.add(Route.AddApp)
+                                        }
+                                    },
+                                )
+
+                                else -> SettingsPage(
+                                    modifier = contentModifier,
+                                    topPadding = innerPadding.calculateTopPadding(),
+                                    bottomSpace = contentBottom + 12.dp,
+                                    glassEnabled = glassEnabled,
+                                    onGlassChange = { glassEnabled = it },
+                                    topBarBlur = topBarBlur,
+                                    onTopBarBlurChange = { topBarBlur = it },
+                                    onAbout = {
+                                        if (backStack.lastOrNull() != Route.About) {
+                                            backStack.add(Route.About)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                }
+
+                if (glassEnabled) {
+                    GlassNavigationBar(
+                        items = tabs.mapIndexed { index, label ->
+                            GlassNavigationItem(icons[index], label)
+                        },
+                        selectedIndex = selectedTab,
+                        onSelect = { selectedTab = it },
+                        backdrop = backdrop,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 24.dp, vertical = 8.dp),
                     )
-                    .background(background),
-            ) {
+                } else {
+                    NavigationBar(
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        showDivider = true,
+                    ) {
+                        tabs.forEachIndexed { index, label ->
+                            NavigationBarItem(
+                                selected = selectedTab == index,
+                                onClick = { selectedTab = index },
+                                icon = icons[index],
+                                label = label,
+                            )
+                        }
+                    }
+                }
+            }
+
+            entry<Route.AddApp> {
                 AddAppPage(
-                    onBack = { addAppOpen = false },
+                    onBack = { backStack.removeLastOrNull() },
                     topBarBlur = topBarBlur,
                 )
             }
+
+            entry<Route.About> {
+                AboutPage(onBack = { backStack.removeLastOrNull() })
+            }
         }
+
     }
 }
