@@ -152,7 +152,10 @@ class ModuleMain : XposedModule() {
             val result = chain.proceed()
             if (activity != null && !activity.isChangingConfigurations) {
                 handler.removeCallbacks(leaveForeground)
-                handler.postDelayed(leaveForeground, 700L)
+                handler.postDelayed(
+                    leaveForeground,
+                    if (activity?.isFinishing == true) 0L else LEAVE_GRACE_MS,
+                )
             }
             result
         }
@@ -234,7 +237,10 @@ class ModuleMain : XposedModule() {
             saveRememberedVolume(activity)
         }
         handler.removeCallbacks(leaveForeground)
-        handler.postDelayed(leaveForeground, 700L)
+        handler.postDelayed(
+            leaveForeground,
+            if (activity?.isFinishing == true) 0L else LEAVE_GRACE_MS,
+        )
     }
 
     private fun scheduleRemember(activity: Activity) {
@@ -448,6 +454,7 @@ class ModuleMain : XposedModule() {
     }
 
     companion object {
+        private const val LEAVE_GRACE_MS = 200L
         private const val TAG = "PerAppVolume"
         private const val REMEMBER_STORE = "perappvolume_remembered"
         private const val MODULE_PACKAGE = "io.github.thurscvc.perappvolume"

@@ -7,6 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
@@ -82,14 +86,11 @@ private fun VolumeApp() {
     val uiPrefs = remember { UiPrefs.get(context) }
     val background = MiuixTheme.colorScheme.surface
 
-    var selectedTab by remember { mutableIntStateOf(0) }
     var refreshKey by remember { mutableIntStateOf(0) }
     var glassEnabled by remember {
         mutableStateOf(uiPrefs.getBoolean(UiPrefs.GLASS, true))
     }
-    var topBarBlur by remember {
-        mutableStateOf(uiPrefs.getBoolean(UiPrefs.TOP_BAR_BLUR, false))
-    }
+
 
     val backStack = remember { navBackStackOf(Route.Main) }
 
@@ -98,8 +99,14 @@ private fun VolumeApp() {
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    val topAppBarState = rememberTopAppBarState()
-    val scrollBehavior = MiuixScrollBehavior(topAppBarState)
+    val homeBarState = rememberTopAppBarState()
+    val configBarState = rememberTopAppBarState()
+    val settingsBarState = rememberTopAppBarState()
+    val pageScrollBehaviors = listOf(
+        MiuixScrollBehavior(homeBarState),
+        MiuixScrollBehavior(configBarState),
+        MiuixScrollBehavior(settingsBarState),
+    )
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -118,7 +125,7 @@ private fun VolumeApp() {
         App.refreshScope()
     }
 
-    val backdrop = rememberLayerBackdrop()
+    val backdrop = rememberLayerBackdrop(backgroundColor = background)
     val navigationBottom = WindowInsets.navigationBars
         .asPaddingValues()
         .calculateBottomPadding()
@@ -130,9 +137,25 @@ private fun VolumeApp() {
         28.dp
     }
 
-    val tabs = listOf("首页", "配置", "设置")
-    val icons = listOf(MiuixIcons.Home, MiuixIcons.Tune, MiuixIcons.Settings)
-    val title = when (selectedTab) {
+    val tabs = remember { listOf("首页", "配置", "设置") }
+    val icons = remember { listOf(MiuixIcons.Home, MiuixIcons.Tune, MiuixIcons.Settings) }
+    val pagerState = rememberPagerState(pageCount = { tabs.size })
+    val coroutineScope = rememberCoroutineScope()
+    val navItems = remember(tabs, icons) {
+        tabs.mapIndexed { index, label ->
+            GlassNavigationItem(icons[index], label)
+        }
+    }
+    var selectedPage by remember { mutableIntStateOf(0) }
+
+    // Bottom-bar selection has its own animation. It changes immediately on
+    // a tab click, and after a swipe settles; it is not driven by every
+    // pager scroll frame.
+    LaunchedEffect(pagerState.settledPage) {
+        selectedPage = pagerState.settledPage
+    }
+
+    val title = when (selectedPage) {
         0 -> "音量控制"
         1 -> "音量配置"
         else -> "设置"
@@ -167,51 +190,51 @@ private fun VolumeApp() {
                             topBar = {
                                 AppTopBar(
                                     title = title,
-                                    scrollBehavior = scrollBehavior,
+                                    scrollBehavior = pageScrollBehaviors[selectedPage],
                                     background = background,
-                                    blurred = topBarBlur,
-                                    backdrop = backdrop,
                                 )
                             },
                             containerColor = Color.Transparent,
                         ) { innerPadding ->
-                            val contentModifier = Modifier.nestedScroll(
-                                scrollBehavior.nestedScrollConnection,
-                            )
-
-                            when (selectedTab) {
-                                0 -> HomePage(
-                                    modifier = contentModifier,
-                                    topPadding = innerPadding.calculateTopPadding(),
-                                    bottomSpace = contentBottom + 12.dp,
+                            HorizontalPager(
+                                state = pagerState,
+                                modifier = Modifier.fillMaxSize(),
+                            ) { page ->
+                                val contentModifier = Modifier.nestedScroll(
+                                    pageScrollBehaviors[page].nestedScrollConnection,
                                 )
+                                when (page) {
+                                    0 -> HomePage(
+                                        modifier = contentModifier,
+                                        topPadding = innerPadding.calculateTopPadding(),
+                                        bottomSpace = contentBottom + 12.dp,
+                                    )
 
-                                1 -> ConfigPage(
-                                    modifier = contentModifier,
-                                    topPadding = innerPadding.calculateTopPadding(),
-                                    bottomSpace = contentBottom + 12.dp,
-                                    refreshKey = refreshKey,
-                                    onAddApp = {
-                                        if (backStack.lastOrNull() != Route.AddApp) {
-                                            backStack.add(Route.AddApp)
-                                        }
-                                    },
-                                )
+                                    1 -> ConfigPage(
+                                        modifier = contentModifier,
+                                        topPadding = innerPadding.calculateTopPadding(),
+                                        bottomSpace = contentBottom + 12.dp,
+                                        refreshKey = refreshKey,
+                                        onAddApp = {
+                                            if (backStack.lastOrNull() != Route.AddApp) {
+                                                backStack.add(Route.AddApp)
+                                            }
+                                        },
+                                    )
 
-                                else -> SettingsPage(
-                                    modifier = contentModifier,
-                                    topPadding = innerPadding.calculateTopPadding(),
-                                    bottomSpace = contentBottom + 12.dp,
-                                    glassEnabled = glassEnabled,
-                                    onGlassChange = { glassEnabled = it },
-                                    topBarBlur = topBarBlur,
-                                    onTopBarBlurChange = { topBarBlur = it },
-                                    onAbout = {
-                                        if (backStack.lastOrNull() != Route.About) {
-                                            backStack.add(Route.About)
-                                        }
-                                    },
-                                )
+                                    else -> SettingsPage(
+                                        modifier = contentModifier,
+                                        topPadding = innerPadding.calculateTopPadding(),
+                                        bottomSpace = contentBottom + 12.dp,
+                                        glassEnabled = glassEnabled,
+                                        onGlassChange = { glassEnabled = it },
+                                        onAbout = {
+                                            if (backStack.lastOrNull() != Route.About) {
+                                                backStack.add(Route.About)
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -220,11 +243,14 @@ private fun VolumeApp() {
 
                 if (glassEnabled) {
                     GlassNavigationBar(
-                        items = tabs.mapIndexed { index, label ->
-                            GlassNavigationItem(icons[index], label)
+                        items = navItems,
+                        selectedIndex = selectedPage,
+                        onSelect = { index ->
+                            selectedPage = index
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(index)
+                            }
                         },
-                        selectedIndex = selectedTab,
-                        onSelect = { selectedTab = it },
                         backdrop = backdrop,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -237,8 +263,13 @@ private fun VolumeApp() {
                     ) {
                         tabs.forEachIndexed { index, label ->
                             NavigationBarItem(
-                                selected = selectedTab == index,
-                                onClick = { selectedTab = index },
+                                selected = selectedPage == index,
+                                onClick = {
+                                    selectedPage = index
+                                    coroutineScope.launch {
+                                        pagerState.animateScrollToPage(index)
+                                    }
+                                },
                                 icon = icons[index],
                                 label = label,
                             )
@@ -248,10 +279,7 @@ private fun VolumeApp() {
             }
 
             entry<Route.AddApp> {
-                AddAppPage(
-                    onBack = { backStack.removeLastOrNull() },
-                    topBarBlur = topBarBlur,
-                )
+                AddAppPage(onBack = { backStack.removeLastOrNull() })
             }
 
             entry<Route.About> {

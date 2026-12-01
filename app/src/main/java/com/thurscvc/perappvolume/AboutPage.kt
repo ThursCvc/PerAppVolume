@@ -54,7 +54,6 @@ internal fun AboutPage(onBack: () -> Unit) {
                 title = "关于",
                 scrollBehavior = scrollBehavior,
                 background = background,
-                blurred = false,
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(

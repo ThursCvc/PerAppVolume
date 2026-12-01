@@ -273,17 +273,17 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                         bitmap = app.icon,
                         contentDescription = null,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .alpha(if (appEnabled) 1f else 0.38f)
-                            .clip(RoundedCornerShape(10.dp)),
+                            .clip(RoundedCornerShape(11.dp)),
                         contentScale = ContentScale.Crop,
                     )
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .alpha(if (appEnabled) 1f else 0.38f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(11.dp))
                             .background(MiuixTheme.colorScheme.surfaceContainerHigh),
                     )
                 }
@@ -293,7 +293,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = app.label,
-                        fontSize = 17.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight(550),
                         color = titleColor,
                         maxLines = 1,
@@ -382,13 +382,13 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "记住应用音量",
-                        fontSize = 16.sp,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight(550),
                         color = titleColor,
                     )
                     Text(
                         text = "再次进入时恢复上次在应用内调整的音量",
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         color = secondaryColor,
                     )
                 }
@@ -427,7 +427,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                 )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             val childEnabled = appEnabled && !rememberEnabled
             val childTitleColor = if (childEnabled) titleColor else MiuixTheme.colorScheme.disabledOnSurface
@@ -440,13 +440,13 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "切回应用时重新应用音量",
-                        fontSize = 16.sp,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight(550),
                         color = childTitleColor,
                     )
                     Text(
                         text = "从最近任务进入时重新读取音量配置",
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         color = childSecondaryColor,
                     )
                 }
@@ -465,7 +465,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                 )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -474,13 +474,13 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "退出后恢复原音量",
-                        fontSize = 16.sp,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight(550),
                         color = titleColor,
                     )
                     Text(
                         text = "离开应用后还原系统音量",
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         color = secondaryColor,
                     )
                 }

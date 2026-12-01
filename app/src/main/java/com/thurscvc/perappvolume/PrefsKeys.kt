@@ -22,7 +22,6 @@ object PrefsKeys {
 object UiPrefs {
     private const val FILE = "ui"
     const val GLASS = "glass"
-    const val TOP_BAR_BLUR = "top_bar_blur"
     const val HIDE_ICON = "hide_icon"
 
     fun get(context: Context): SharedPreferences =

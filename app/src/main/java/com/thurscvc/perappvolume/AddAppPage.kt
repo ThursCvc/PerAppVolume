@@ -2,6 +2,7 @@ package com.thurscvc.perappvolume
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.Image
@@ -50,29 +51,37 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.DropdownEntry
+import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
-import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
+import top.yukonga.miuix.kmp.icon.extended.Filter
 import top.yukonga.miuix.kmp.icon.extended.Search
+import top.yukonga.miuix.kmp.menu.OverlayIconDropdownMenu
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+private enum class AppFilter {
+    All,
+    System,
+    User,
+}
 
 private data class InstalledApp(
     val packageName: String,
     val label: String,
     val icon: ImageBitmap?,
+    val isSystem: Boolean,
 )
 
 @Composable
 internal fun AddAppPage(
     onBack: () -> Unit,
-    topBarBlur: Boolean,
 ) {
     val context = LocalContext.current
     val background = MiuixTheme.colorScheme.surface
@@ -81,9 +90,9 @@ internal fun AddAppPage(
         .calculateBottomPadding()
     val topAppBarState = rememberTopAppBarState()
     val scrollBehavior = MiuixScrollBehavior(topAppBarState)
-    val backdrop = rememberLayerBackdrop()
 
     var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf(AppFilter.User) }
     var pending by remember { mutableStateOf<Set<String>>(emptySet()) }
     var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -97,11 +106,16 @@ internal fun AddAppPage(
         loading = false
     }
 
-    val filteredApps = remember(query, installedApps, scope, pending) {
+    val filteredApps = remember(query, installedApps, scope, pending, filter) {
+        val byType = when (filter) {
+            AppFilter.All -> installedApps
+            AppFilter.System -> installedApps.filter { it.isSystem }
+            AppFilter.User -> installedApps.filterNot { it.isSystem }
+        }
         val filtered = if (query.isBlank()) {
-            installedApps
+            byType
         } else {
-            installedApps.filter {
+            byType.filter {
                 it.label.contains(query, ignoreCase = true) ||
                     it.packageName.contains(query, ignoreCase = true)
             }
@@ -137,11 +151,28 @@ internal fun AddAppPage(
         )
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .layerBackdrop(backdrop),
-    ) {
+    val filterEntry = remember(filter) {
+        DropdownEntry(
+            items = listOf(
+                DropdownItem(
+                    text = "全部应用",
+                    selected = filter == AppFilter.All,
+                    onClick = { filter = AppFilter.All },
+                ),
+                DropdownItem(
+                    text = "系统应用",
+                    selected = filter == AppFilter.System,
+                    onClick = { filter = AppFilter.System },
+                ),
+                DropdownItem(
+                    text = "用户应用",
+                    selected = filter == AppFilter.User,
+                    onClick = { filter = AppFilter.User },
+                ),
+            ),
+        )
+    }
+
     Scaffold(
         containerColor = background,
         topBar = {
@@ -149,8 +180,6 @@ internal fun AddAppPage(
                 title = "添加应用",
                 scrollBehavior = scrollBehavior,
                 background = background,
-                blurred = topBarBlur,
-                backdrop = backdrop,
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
@@ -159,6 +188,17 @@ internal fun AddAppPage(
                         Icon(
                             imageVector = MiuixIcons.Back,
                             contentDescription = "返回",
+                        )
+                    }
+                },
+                actions = {
+                    OverlayIconDropdownMenu(
+                        entry = filterEntry,
+                        modifier = Modifier.padding(end = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = MiuixIcons.Filter,
+                            contentDescription = "筛选",
                         )
                     }
                 },
@@ -233,7 +273,6 @@ internal fun AddAppPage(
                 )
             }
         }
-    }
     }
 }
 
@@ -344,11 +383,18 @@ private fun InstalledAppCard(
 private fun loadInstalledApps(context: Context): List<InstalledApp> {
     val pm = context.packageManager
     val iconSize = (44 * context.resources.displayMetrics.density).toInt()
-    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-
-    return pm.queryIntentActivities(intent, 0)
-        .asSequence()
+    val launcherInfos = pm.queryIntentActivities(
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+        0,
+    ).mapNotNull { it.activityInfo?.applicationInfo }
+    // ACTION_MAIN without a category also finds launcher-less system apps
+    // such as Phone and the system launcher.
+    val mainInfos = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN), 0)
         .mapNotNull { it.activityInfo?.applicationInfo }
+    val allInfos = (launcherInfos + mainInfos).distinctBy { it.packageName }
+
+    return allInfos
+        .asSequence()
         .filter { it.packageName != context.packageName }
         .distinctBy { it.packageName }
         .map { info ->
@@ -358,8 +404,11 @@ private fun loadInstalledApps(context: Context): List<InstalledApp> {
             val icon = runCatching {
                 pm.getApplicationIcon(info).toImageBitmap(iconSize)
             }.getOrNull()
+            val isSystem = (info.flags and (
+                ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+                )) != 0
 
-            InstalledApp(info.packageName, label, icon)
+            InstalledApp(info.packageName, label, icon, isSystem)
         }
         .sortedBy { it.label.lowercase() }
         .toList()

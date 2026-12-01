@@ -32,8 +32,6 @@ internal fun SettingsPage(
     bottomSpace: Dp,
     glassEnabled: Boolean,
     onGlassChange: (Boolean) -> Unit,
-    topBarBlur: Boolean,
-    onTopBarBlurChange: (Boolean) -> Unit,
     onAbout: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -99,16 +97,6 @@ internal fun SettingsPage(
                                 onGlassChange(value)
                                 uiPrefs.edit()
                                     .putBoolean(UiPrefs.GLASS, value)
-                                    .apply()
-                            },
-                        )
-                        SwitchPreference(
-                            title = "顶栏渐进式模糊",
-                            checked = topBarBlur,
-                            onCheckedChange = { value ->
-                                onTopBarBlurChange(value)
-                                uiPrefs.edit()
-                                    .putBoolean(UiPrefs.TOP_BAR_BLUR, value)
                                     .apply()
                             },
                         )

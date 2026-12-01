@@ -18,8 +18,8 @@ android {
         applicationId = "io.github.thurscvc.perappvolume"
         minSdk = 33
         targetSdk = 37
-        versionCode = 46
-        versionName = "2.1.0"
+        versionCode = 47
+        versionName = "2.1.1"
     }
 
     buildFeatures {
