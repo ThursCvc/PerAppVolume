@@ -112,7 +112,12 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
         }
 
         fun setLauncherVisible(context: Context, visible: Boolean) {
-            val component = ComponentName(context, "${context.packageName}.Launcher")
+            // The manifest uses the com.thurscvc namespace for its
+            // components, while applicationId is io.github.thurscvc.
+            val component = ComponentName(
+                context,
+                "com.thurscvc.perappvolume.Launcher",
+            )
             val state = if (visible) {
                 PackageManager.COMPONENT_ENABLED_STATE_ENABLED
             } else {

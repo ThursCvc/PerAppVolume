@@ -123,6 +123,17 @@ class ModuleMain : XposedModule() {
             isAccessible = true
         }
 
+        val onStart = activityClass.getDeclaredMethod("onStart").apply {
+            isAccessible = true
+        }
+
+        // Apply before the activity starts so media that begins playing in
+        // onStart/onResume does not leak at the previous volume for a frame.
+        hook(onStart).intercept { chain ->
+            onActivityResumed(chain.thisObject as? Activity)
+            chain.proceed()
+        }
+
         hook(onResume).intercept { chain ->
             val result = chain.proceed()
             onActivityResumed(chain.thisObject as? Activity)
@@ -144,18 +155,18 @@ class ModuleMain : XposedModule() {
             result
         }
 
-        // onPause is not always delivered before HyperOS freezes the
-        // process. onStop is a second, independent chance to schedule the
-        // restore; a following resume cancels it.
+        // onStop is a second chance if ColorOS/HyperOS skips onPause.
+        // Skip it when a newer activity in the same app is already current.
         hook(onStop).intercept { chain ->
             val activity = chain.thisObject as? Activity
             val result = chain.proceed()
-            if (activity != null && !activity.isChangingConfigurations) {
+            if (activity != null &&
+                !activity.isChangingConfigurations &&
+                isCurrentActivity(activity)
+            ) {
                 handler.removeCallbacks(leaveForeground)
-                handler.postDelayed(
-                    leaveForeground,
-                    if (activity?.isFinishing == true) 0L else LEAVE_GRACE_MS,
-                )
+                inForeground.set(false)
+                restoreOriginalVolume()
             }
             result
         }
@@ -237,10 +248,15 @@ class ModuleMain : XposedModule() {
             saveRememberedVolume(activity)
         }
         handler.removeCallbacks(leaveForeground)
-        handler.postDelayed(
-            leaveForeground,
-            if (activity?.isFinishing == true) 0L else LEAVE_GRACE_MS,
-        )
+        // Restore synchronously on pause. ColorOS may freeze the process
+        // immediately when the task is sent to recents, before a delayed
+        // handler can run.
+        leaveForeground.run()
+    }
+
+    private fun isCurrentActivity(activity: Activity): Boolean {
+        val current = activeActivity?.get() ?: return true
+        return current === activity
     }
 
     private fun scheduleRemember(activity: Activity) {
@@ -454,7 +470,6 @@ class ModuleMain : XposedModule() {
     }
 
     companion object {
-        private const val LEAVE_GRACE_MS = 200L
         private const val TAG = "PerAppVolume"
         private const val REMEMBER_STORE = "perappvolume_remembered"
         private const val MODULE_PACKAGE = "io.github.thurscvc.perappvolume"
