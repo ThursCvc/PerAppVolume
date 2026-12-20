@@ -1,6 +1,9 @@
 package com.thurscvc.perappvolume
 
 import android.os.Build
+import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,18 +16,21 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -32,17 +38,26 @@ import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.PressFeedbackType
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 @Composable
 internal fun HomePage(
     modifier: Modifier,
+    scrollBehavior: ScrollBehavior,
     topPadding: Dp,
     bottomSpace: Dp,
 ) {
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .scrollEndHaptic()
+            .overScrollVertical()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
         contentPadding = PaddingValues(
             start = 12.dp,
             top = topPadding + 12.dp,
@@ -64,29 +79,53 @@ internal fun HomePage(
 private fun ActivationCard(info: FrameworkInfo?) {
     val active = info != null
     val dark = MiuixTheme.colorScheme.background.luminance() < 0.5f
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
 
-    val container = when {
+    val targetContainer = when {
         active && dark -> Color(0xFF17351F)
         active -> Color(0xFFDDFAE4)
         dark -> Color(0xFF310808)
         else -> Color(0xFFF8E2E2)
     }
+    val container by animateColorAsState(
+        targetValue = targetContainer,
+        animationSpec = tween(250),
+        label = "activation_container",
+    )
     val textColor = MiuixTheme.colorScheme.onSurface
-    val iconColor = if (active) Color(0xFF36D267) else Color(0xFFF72727)
+    val iconColor by animateColorAsState(
+        targetValue = if (active) Color(0xFF36D267) else Color(0xFFF72727),
+        animationSpec = tween(250),
+        label = "activation_icon",
+    )
 
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp)),
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 16.dp,
+        insideMargin = PaddingValues(0.dp),
         colors = CardDefaults.defaultColors(
             color = container,
             contentColor = textColor,
         ),
+        pressFeedbackType = PressFeedbackType.Sink,
+        showIndication = true,
+        onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            App.refreshScope()
+            val message = if (active) {
+                "已刷新作用域（${App.scope.size} 个应用）"
+            } else {
+                "请在 LSPosed 中启用模块后重新打开"
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        },
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(108.dp),
+                .height(108.dp)
+                .clipToBounds(),
         ) {
             Icon(
                 imageVector = if (active) {
@@ -99,7 +138,7 @@ private fun ActivationCard(info: FrameworkInfo?) {
                     .align(Alignment.BottomEnd)
                     .offset(x = 36.dp, y = 28.dp)
                     .size(120.dp),
-                tint = iconColor,
+                tint = iconColor.copy(alpha = 0.9f),
             )
 
             Column(

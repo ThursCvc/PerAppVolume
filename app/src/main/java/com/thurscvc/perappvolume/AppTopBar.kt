@@ -6,6 +6,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -13,10 +16,22 @@ internal fun AppTopBar(
     title: String,
     scrollBehavior: ScrollBehavior,
     background: Color,
+    backdrop: Backdrop? = null,
     navigationIcon: (@Composable () -> Unit)? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    if (navigationIcon != null) {
+    if (backdrop != null) {
+        GlassTopAppBar(
+            title = title,
+            largeTitle = title,
+            backdrop = backdrop,
+            progressiveBlur = true,
+            bandBrush = GlassTopAppBarDefaults.bandBrush(background),
+            scrollBehavior = scrollBehavior,
+            navigationIcon = navigationIcon ?: {},
+            actions = actions ?: {},
+        )
+    } else if (navigationIcon != null) {
         TopAppBar(
             title = title,
             largeTitle = title,

@@ -4,9 +4,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,9 +28,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -48,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
@@ -55,6 +60,9 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.AddCircle
 import top.yukonga.miuix.kmp.icon.extended.ChevronForward
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.PressFeedbackType
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import kotlin.math.roundToInt
 
 private data class ScopedApp(
@@ -66,6 +74,7 @@ private data class ScopedApp(
 @Composable
 internal fun ConfigPage(
     modifier: Modifier,
+    scrollBehavior: ScrollBehavior,
     topPadding: Dp,
     bottomSpace: Dp,
     refreshKey: Int,
@@ -75,6 +84,37 @@ internal fun ConfigPage(
     val scope = App.scope
     val density = LocalDensity.current
     val iconSizePx = with(density) { 40.dp.roundToPx() }
+    val rememberedUpdates = remember { mutableStateMapOf<String, Int>() }
+
+    DisposableEffect(context, scope) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context, intent: Intent) {
+                if (intent.action != RememberStore.ACTION) return
+                val packageName = intent.getStringExtra("package") ?: return
+                if (packageName !in scope) return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val sender = sentFromPackage
+                    if (sender != null && sender != packageName) return
+                }
+                val remembered = intent.getIntExtra("percent", -1)
+                if (remembered in 0..100) {
+                    rememberedUpdates[packageName] = remembered
+                }
+            }
+        }
+
+        context.registerReceiver(
+            receiver,
+            IntentFilter(RememberStore.ACTION),
+            Context.RECEIVER_EXPORTED,
+        )
+
+        onDispose {
+            runCatching {
+                context.unregisterReceiver(receiver)
+            }
+        }
+    }
 
     val apps = remember(scope, iconSizePx) {
         val packageManager = context.packageManager
@@ -98,7 +138,11 @@ internal fun ConfigPage(
     }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .scrollEndHaptic()
+            .overScrollVertical()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
         contentPadding = PaddingValues(
             start = 12.dp,
             top = topPadding + 12.dp,
@@ -109,15 +153,15 @@ internal fun ConfigPage(
     ) {
         item {
             Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { onAddApp() },
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 16.dp,
+                insideMargin = PaddingValues(16.dp),
+                pressFeedbackType = PressFeedbackType.Sink,
+                showIndication = true,
+                onClick = onAddApp,
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -163,13 +207,23 @@ internal fun ConfigPage(
         }
 
         items(apps, key = { it.packageName }) { app ->
-            AppVolumeCard(app, refreshKey)
+            AppVolumeCard(
+                app = app,
+                refreshKey = refreshKey,
+                rememberedUpdate = rememberedUpdates[app.packageName],
+                onRememberedCleared = { rememberedUpdates.remove(app.packageName) },
+            )
         }
     }
 }
 
 @Composable
-private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
+private fun AppVolumeCard(
+    app: ScopedApp,
+    refreshKey: Int,
+    rememberedUpdate: Int?,
+    onRememberedCleared: () -> Unit,
+) {
     val prefs = App.prefs
     val key = PrefsKeys.volumeKey(app.packageName)
     val enabledKey = PrefsKeys.appEnabledKey(app.packageName)
@@ -191,7 +245,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
             },
         )
     }
-    var appEnabled by remember(app.packageName, prefs) {
+    var appEnabled by remember(app.packageName, prefs, refreshKey) {
         mutableStateOf(prefs?.getBoolean(enabledKey, true) ?: true)
     }
     var rememberEnabled by remember(app.packageName, prefs, refreshKey) {
@@ -209,50 +263,35 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
             prefs?.getBoolean(PrefsKeys.restoreKey(app.packageName), false) ?: false,
         )
     }
-    LaunchedEffect(rememberEnabled) {
-        if (rememberEnabled && !readOnBackground) {
-            readOnBackground = true
-            prefs?.edit()
-                ?.putBoolean(PrefsKeys.backgroundReadKey(app.packageName), true)
-                ?.apply()
-        }
-    }
-
-    val titleColor = if (appEnabled) {
-        MiuixTheme.colorScheme.onSurface
+    val displayPercent = if (rememberEnabled && rememberedUpdate in 0..100) {
+        rememberedUpdate ?: percent
     } else {
-        MiuixTheme.colorScheme.disabledOnSurface
-    }
-    val secondaryColor = if (appEnabled) {
-        MiuixTheme.colorScheme.onSurfaceVariantSummary
-    } else {
-        MiuixTheme.colorScheme.disabledOnSurface
+        percent
     }
 
-    DisposableEffect(app.packageName) {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(receiverContext: Context, intent: Intent) {
-                if (intent.action != RememberStore.ACTION) return
-                if (intent.getStringExtra("package") != app.packageName) return
-                val remembered = intent.getIntExtra("percent", -1)
-                if (remembered in 0..100) {
-                    percent = remembered
-                }
-            }
-        }
-
-        context.registerReceiver(
-            receiver,
-            IntentFilter(RememberStore.ACTION),
-            Context.RECEIVER_EXPORTED,
-        )
-
-        onDispose {
-            runCatching {
-                context.unregisterReceiver(receiver)
-            }
-        }
-    }
+    val titleColor by animateColorAsState(
+        targetValue = if (appEnabled) {
+            MiuixTheme.colorScheme.onSurface
+        } else {
+            MiuixTheme.colorScheme.disabledOnSurface
+        },
+        animationSpec = tween(180),
+        label = "card_title_color",
+    )
+    val secondaryColor by animateColorAsState(
+        targetValue = if (appEnabled) {
+            MiuixTheme.colorScheme.onSurfaceVariantSummary
+        } else {
+            MiuixTheme.colorScheme.disabledOnSurface
+        },
+        animationSpec = tween(180),
+        label = "card_secondary_color",
+    )
+    val iconAlpha by animateFloatAsState(
+        targetValue = if (appEnabled) 1f else 0.38f,
+        animationSpec = tween(180),
+        label = "card_icon_alpha",
+    )
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -274,7 +313,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                         contentDescription = null,
                         modifier = Modifier
                             .size(44.dp)
-                            .alpha(if (appEnabled) 1f else 0.38f)
+                            .alpha(iconAlpha)
                             .clip(RoundedCornerShape(11.dp)),
                         contentScale = ContentScale.Crop,
                     )
@@ -282,7 +321,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .alpha(if (appEnabled) 1f else 0.38f)
+                            .alpha(iconAlpha)
                             .clip(RoundedCornerShape(11.dp))
                             .background(MiuixTheme.colorScheme.surfaceContainerHigh),
                     )
@@ -310,7 +349,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                 }
 
                 Text(
-                    text = "$percent%",
+                    text = "$displayPercent%",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = secondaryColor,
@@ -330,10 +369,12 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
             Spacer(modifier = Modifier.height(20.dp))
 
             Slider(
-                value = percent.toFloat(),
+                value = displayPercent.toFloat(),
                 onValueChange = {
                     val value = it.roundToInt().coerceIn(0, 100)
+                    if (value == percent) return@Slider
                     percent = value
+                    onRememberedCleared()
 
                     // Persist during the drag as well. If the slider's
                     // onValueChangeFinished callback is not delivered, the
@@ -349,7 +390,7 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                     val editor = prefs?.edit()
                     if (editor != null) {
                         editor.putInt(key, percent)
-                        editor.commit()
+                        editor.apply()
                     }
                 },
                 valueRange = 0f..100f,
@@ -402,22 +443,26 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
                             val editor = prefs?.edit()
                             if (editor != null) {
                                 editor.putBoolean(PrefsKeys.rememberKey(app.packageName), value)
-                                // Remembering is the parent behavior: when it is
-                                // enabled, background returns must read the
-                                // remembered value too.
-                                editor.putBoolean(
-                                    PrefsKeys.backgroundReadKey(app.packageName),
-                                    value,
-                                )
                                 if (value) {
+                                    // Enabling remember requires reading the
+                                    // remembered value on background return.
                                     readOnBackground = true
-                                    val remembered = RememberStore.get(context, app.packageName)
+                                    editor.putBoolean(
+                                        PrefsKeys.backgroundReadKey(app.packageName),
+                                        true,
+                                    )
+                                    val remembered = rememberedUpdate
+                                        ?.takeIf { it in 0..100 }
+                                        ?: RememberStore.get(context, app.packageName)
                                     if (remembered in 0..100) {
                                         percent = remembered
                                         editor.putInt(key, remembered)
                                     }
                                 } else {
-                                    readOnBackground = false
+                                    val current = displayPercent
+                                    percent = current
+                                    editor.putInt(key, current)
+                                    onRememberedCleared()
                                     RememberStore.remove(context, app.packageName)
                                 }
                                 editor.apply()
@@ -430,8 +475,16 @@ private fun AppVolumeCard(app: ScopedApp, refreshKey: Int) {
             Spacer(modifier = Modifier.height(16.dp))
 
             val childEnabled = appEnabled && !rememberEnabled
-            val childTitleColor = if (childEnabled) titleColor else MiuixTheme.colorScheme.disabledOnSurface
-            val childSecondaryColor = if (childEnabled) secondaryColor else MiuixTheme.colorScheme.disabledOnSurface
+            val childTitleColor by animateColorAsState(
+                targetValue = if (childEnabled) titleColor else MiuixTheme.colorScheme.disabledOnSurface,
+                animationSpec = tween(180),
+                label = "child_title_color",
+            )
+            val childSecondaryColor by animateColorAsState(
+                targetValue = if (childEnabled) secondaryColor else MiuixTheme.colorScheme.disabledOnSurface,
+                animationSpec = tween(180),
+                label = "child_secondary_color",
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -1,13 +1,18 @@
 package com.thurscvc.perappvolume
 
 import android.app.Activity
+import android.app.BroadcastOptions
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
@@ -28,6 +33,8 @@ class ModuleMain : XposedModule() {
 
     @Volatile
     private var restoreOnExit = false
+
+    @Volatile
     private var activePackage: String? = null
 
     @Volatile
@@ -40,7 +47,9 @@ class ModuleMain : XposedModule() {
 
     private val hookInstalled = AtomicBoolean(false)
     private val inForeground = AtomicBoolean(false)
+    private val isApplyingVolume = AtomicBoolean(false)
     private var hasLaunched = false
+    private var internalTransitionUntil = 0L
     private var activeActivity: WeakReference<Activity>? = null
     private var rememberRunnable: Runnable? = null
 
@@ -86,7 +95,13 @@ class ModuleMain : XposedModule() {
         prefsListener = null
         pendingApply = false
         hasLaunched = false
+        internalTransitionUntil = 0L
+        isApplyingVolume.set(false)
+        rememberRunnable?.let { handler.removeCallbacks(it) }
+        rememberRunnable = null
         handler.removeCallbacks(leaveForeground)
+        activeActivity = null
+        audioContext = null
         return true
     }
 
@@ -94,8 +109,10 @@ class ModuleMain : XposedModule() {
         param.oldHookHandles.forEach { it.unhook() }
         hookInstalled.set(false)
         inForeground.set(false)
+        isApplyingVolume.set(false)
         pendingApply = false
         hasLaunched = false
+        internalTransitionUntil = 0L
 
         val packageName = param.processName.substringBefore(":")
         runCatching { installHooks() }
@@ -155,8 +172,40 @@ class ModuleMain : XposedModule() {
             result
         }
 
-        // onStop is a second chance if ColorOS/HyperOS skips onPause.
-        // Skip it when a newer activity in the same app is already current.
+        // Track intra-app activity transitions so onPause does not restore
+        // system volume when switching between activities in the same app.
+        runCatching {
+            val startActivityForResult = activityClass.getDeclaredMethod(
+                "startActivityForResult",
+                Intent::class.java,
+                Int::class.javaPrimitiveType,
+                Bundle::class.java,
+            ).apply { isAccessible = true }
+            hook(startActivityForResult).intercept { chain ->
+                val activity = chain.thisObject as? Activity
+                val intent = chain.getArg(0) as? Intent
+                if (activity != null && isCurrentActivity(activity) && isInternalIntent(activity, intent)) {
+                    markInternalTransition()
+                }
+                chain.proceed()
+            }
+        }
+
+        runCatching {
+            val finishMethod = activityClass.getDeclaredMethod("finish").apply {
+                isAccessible = true
+            }
+            hook(finishMethod).intercept { chain ->
+                val activity = chain.thisObject as? Activity
+                if (activity != null && isCurrentActivity(activity) && !activity.isTaskRoot) {
+                    markInternalTransition()
+                }
+                chain.proceed()
+            }
+        }
+
+        // onStop is a second chance if ColorOS/HyperOS skips onPause or if an
+        // assumed intra-app transition actually left the app.
         hook(onStop).intercept { chain ->
             val activity = chain.thisObject as? Activity
             val result = chain.proceed()
@@ -164,16 +213,20 @@ class ModuleMain : XposedModule() {
                 !activity.isChangingConfigurations &&
                 isCurrentActivity(activity)
             ) {
+                cancelPendingRemember()
+                internalTransitionUntil = 0L
                 handler.removeCallbacks(leaveForeground)
-                inForeground.set(false)
-                restoreOriginalVolume()
+                if (inForeground.getAndSet(false)) {
+                    saveRememberedVolume(activity)
+                    restoreOriginalVolume()
+                }
             }
             result
         }
 
         // Screen wake can bring an already-resumed activity back to the
-        // foreground without a fresh onResume. Re-apply when its window
-        // regains focus (usually during unlock).
+        // foreground without a fresh onResume. Re-apply only when returning
+        // from background/screen-off, not when dismissing dialogs/shade.
         val onWindowFocusChanged = activityClass.getDeclaredMethod(
             "onWindowFocusChanged",
             Boolean::class.javaPrimitiveType,
@@ -183,17 +236,24 @@ class ModuleMain : XposedModule() {
         hook(onWindowFocusChanged).intercept { chain ->
             val hasFocus = chain.getArg(0) as? Boolean == true
             val result = chain.proceed()
-            if (hasFocus) {
-                val activity = chain.thisObject as? Activity
-                if (activity != null) {
+            val activity = chain.thisObject as? Activity
+            if (activity != null) {
+                if (hasFocus) {
                     activeActivity = WeakReference(activity)
-                    inForeground.set(true)
-                    val readOnBackground = remotePrefs?.getBoolean(
-                        PrefsKeys.backgroundReadKey(activity.packageName),
-                        false,
-                    ) == true
-                    if (readOnBackground) {
-                        applyVolume(activity)
+                    internalTransitionUntil = 0L
+                    if (inForeground.compareAndSet(false, true)) {
+                        val readOnBackground = remotePrefs?.getBoolean(
+                            PrefsKeys.backgroundReadKey(activity.packageName),
+                            false,
+                        ) == true
+                        if (readOnBackground) {
+                            applyVolume(activity)
+                        }
+                    }
+                } else if (isCurrentActivity(activity) && !isScreenInteractive(activity)) {
+                    cancelPendingRemember()
+                    if (inForeground.getAndSet(false)) {
+                        saveRememberedVolume(activity)
                     }
                 }
             }
@@ -201,16 +261,21 @@ class ModuleMain : XposedModule() {
         }
 
         // Some apps do not reliably deliver onPause before the process is
-        // frozen. Also capture volume changes made through the app itself.
+        // frozen. Also capture media volume changes made through the app itself.
         AudioManager::class.java.declaredMethods
             .filter {
-                it.name == "setStreamVolume" || it.name == "adjustStreamVolume"
+                (it.name == "setStreamVolume" || it.name == "adjustStreamVolume") &&
+                    it.parameterTypes.isNotEmpty() &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType
             }
             .forEach { method ->
                 runCatching {
                     hook(method).intercept { chain ->
                         val result = chain.proceed()
-                        activeActivity?.get()?.let { scheduleRemember(it) }
+                        val streamType = chain.getArg(0) as? Int
+                        if (streamType == AudioManager.STREAM_MUSIC && !isApplyingVolume.get()) {
+                            activeActivity?.get()?.let { scheduleRemember(it) }
+                        }
                         result
                     }
                 }
@@ -223,6 +288,7 @@ class ModuleMain : XposedModule() {
         if (activity == null) return
 
         activeActivity = WeakReference(activity)
+        internalTransitionUntil = 0L
         handler.removeCallbacks(leaveForeground)
         val firstEntry = !hasLaunched
         hasLaunched = true
@@ -242,16 +308,49 @@ class ModuleMain : XposedModule() {
     }
 
     private fun onActivityPaused(activity: Activity?) {
-        rememberRunnable?.let { handler.removeCallbacks(it) }
-        rememberRunnable = null
-        if (activity != null) {
-            saveRememberedVolume(activity)
-        }
+        if (activity == null) return
+        if (activity.isChangingConfigurations) return
+        if (!isCurrentActivity(activity)) return
+
+        cancelPendingRemember()
         handler.removeCallbacks(leaveForeground)
+
+        if (SystemClock.elapsedRealtime() < internalTransitionUntil) {
+            return
+        }
+
+        // Save before restoring so "remember" captures the user's volume rather
+        // than the restored system volume.
+        saveRememberedVolume(activity)
         // Restore synchronously on pause. ColorOS may freeze the process
         // immediately when the task is sent to recents, before a delayed
         // handler can run.
         leaveForeground.run()
+    }
+
+    private fun markInternalTransition() {
+        internalTransitionUntil = SystemClock.elapsedRealtime() + INTERNAL_TRANSITION_WINDOW_MS
+    }
+
+    private fun isInternalIntent(activity: Activity, intent: Intent?): Boolean {
+        if (intent == null) return false
+        val pkg = activity.packageName
+        intent.component?.packageName?.let { return it == pkg }
+        intent.`package`?.let { return it == pkg }
+        val resolved = runCatching {
+            intent.resolveActivity(activity.packageManager)?.packageName
+        }.getOrNull()
+        return resolved == pkg
+    }
+
+    private fun isScreenInteractive(activity: Activity): Boolean {
+        val power = activity.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return power?.isInteractive ?: true
+    }
+
+    private fun cancelPendingRemember() {
+        rememberRunnable?.let { handler.removeCallbacks(it) }
+        rememberRunnable = null
     }
 
     private fun isCurrentActivity(activity: Activity): Boolean {
@@ -260,13 +359,14 @@ class ModuleMain : XposedModule() {
     }
 
     private fun scheduleRemember(activity: Activity) {
-        rememberRunnable?.let { handler.removeCallbacks(it) }
+        cancelPendingRemember()
         val runnable = Runnable { saveRememberedVolume(activity) }
         rememberRunnable = runnable
         handler.postDelayed(runnable, 250L)
     }
 
     private fun saveRememberedVolume(activity: Activity) {
+        if (isApplyingVolume.get()) return
         val prefs = remotePrefs ?: return
         if (!prefs.getBoolean(PrefsKeys.ENABLED, true)) return
         if (!prefs.getBoolean(PrefsKeys.appEnabledKey(activity.packageName), true)) return
@@ -290,13 +390,19 @@ class ModuleMain : XposedModule() {
                 .putInt(activity.packageName, percent)
                 .apply()
 
-            activity.sendBroadcast(
-                Intent(RememberStore.ACTION)
-                    .setPackage(MODULE_PACKAGE)
-                    .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
-                    .putExtra("package", activity.packageName)
-                    .putExtra("percent", percent),
-            )
+            val broadcast = Intent(RememberStore.ACTION)
+                .setPackage(MODULE_PACKAGE)
+                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+                .putExtra("package", activity.packageName)
+                .putExtra("percent", percent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val options = BroadcastOptions.makeBasic()
+                    .setShareIdentityEnabled(true)
+                    .toBundle()
+                activity.sendBroadcast(broadcast, null, options)
+            } else {
+                activity.sendBroadcast(broadcast)
+            }
             log(
                 Log.INFO,
                 TAG,
@@ -421,7 +527,12 @@ class ModuleMain : XposedModule() {
             }
 
             if (current != target) {
-                audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                isApplyingVolume.set(true)
+                try {
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                } finally {
+                    isApplyingVolume.set(false)
+                }
                 log(
                     Log.INFO,
                     TAG,
@@ -455,11 +566,16 @@ class ModuleMain : XposedModule() {
             val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             if (max <= 0) return
 
-            audio.setStreamVolume(
-                AudioManager.STREAM_MUSIC,
-                original.coerceIn(0, max),
-                0,
-            )
+            isApplyingVolume.set(true)
+            try {
+                audio.setStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    original.coerceIn(0, max),
+                    0,
+                )
+            } finally {
+                isApplyingVolume.set(false)
+            }
             log(Log.INFO, TAG, "restored volume to $original")
         }.onFailure {
             log(Log.ERROR, TAG, "failed to restore volume", it)
@@ -473,5 +589,6 @@ class ModuleMain : XposedModule() {
         private const val TAG = "PerAppVolume"
         private const val REMEMBER_STORE = "perappvolume_remembered"
         private const val MODULE_PACKAGE = "io.github.thurscvc.perappvolume"
+        private const val INTERNAL_TRANSITION_WINDOW_MS = 1200L
     }
 }

@@ -3,6 +3,7 @@ package com.thurscvc.perappvolume
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 
 /**
  * Module-side mirror of the last volume adjusted inside a target app. The
@@ -38,6 +39,13 @@ class RememberReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != RememberStore.ACTION) return
         val packageName = intent.getStringExtra("package") ?: return
+        if (packageName.isBlank()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val sender = sentFromPackage
+            if (sender != null && sender != packageName) return
+        }
+        val scope = App.scope
+        if (scope.isNotEmpty() && packageName !in scope) return
         val percent = intent.getIntExtra("percent", -1)
         RememberStore.put(context, packageName, percent)
     }
