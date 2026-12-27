@@ -81,20 +81,20 @@ internal fun ConfigPage(
     onAddApp: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = App.scope
+    val activeApps = App.activeApps
     val density = LocalDensity.current
     val iconSizePx = with(density) { 40.dp.roundToPx() }
     val rememberedUpdates = remember { mutableStateMapOf<String, Int>() }
 
-    DisposableEffect(context, scope) {
+    DisposableEffect(context, activeApps) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(receiverContext: Context, intent: Intent) {
                 if (intent.action != RememberStore.ACTION) return
                 val packageName = intent.getStringExtra("package") ?: return
-                if (packageName !in scope) return
+                if (packageName !in activeApps) return
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     val sender = sentFromPackage
-                    if (sender != null && sender != packageName) return
+                    if (sender != null && sender != "android" && sender != packageName) return
                 }
                 val remembered = intent.getIntExtra("percent", -1)
                 if (remembered in 0..100) {
@@ -116,9 +116,9 @@ internal fun ConfigPage(
         }
     }
 
-    val apps = remember(scope, iconSizePx) {
+    val apps = remember(activeApps, iconSizePx) {
         val packageManager = context.packageManager
-        scope.map { packageName ->
+        activeApps.map { packageName ->
             val applicationInfo = runCatching {
                 packageManager.getApplicationInfo(packageName, 0)
             }.getOrNull()
@@ -382,6 +382,7 @@ private fun AppVolumeCard(
                     val editor = prefs?.edit()
                     if (editor != null) {
                         editor.putInt(key, value)
+                        editor.remove(PrefsKeys.rememberedValueKey(app.packageName))
                         editor.apply()
                         RememberStore.remove(context, app.packageName)
                     }
@@ -462,6 +463,7 @@ private fun AppVolumeCard(
                                     val current = displayPercent
                                     percent = current
                                     editor.putInt(key, current)
+                                    editor.remove(PrefsKeys.rememberedValueKey(app.packageName))
                                     onRememberedCleared()
                                     RememberStore.remove(context, app.packageName)
                                 }

@@ -110,7 +110,8 @@ internal fun AddAppPage(
     var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val scope = App.scope
+    val systemMode = App.hasSystemScope
+    val activeApps = App.activeApps
 
     LaunchedEffect(Unit) {
         installedApps = withContext(Dispatchers.IO) {
@@ -119,7 +120,7 @@ internal fun AddAppPage(
         loading = false
     }
 
-    val filteredApps = remember(query, installedApps, scope, pending, filter) {
+    val filteredApps = remember(query, installedApps, activeApps, pending, filter) {
         val byType = when (filter) {
             AppFilter.All -> installedApps
             AppFilter.System -> installedApps.filter { it.isSystem }
@@ -136,7 +137,7 @@ internal fun AddAppPage(
 
         filtered.sortedWith(
             compareByDescending<InstalledApp> {
-                scope.contains(it.packageName) || it.packageName in pending
+                activeApps.contains(it.packageName) || it.packageName in pending
             }.thenBy { it.label.lowercase() },
         )
     }
@@ -151,7 +152,7 @@ internal fun AddAppPage(
                 override fun onScopeRequestApproved(packages: List<String>) {
                     mainHandler.post {
                         pending = pending - app.packageName
-                        App.refreshScope()
+                        App.refreshState()
                     }
                 }
 
@@ -204,7 +205,6 @@ internal fun AddAppPage(
                         GlassIconButton(
                             onClick = onBack,
                             inheritTopBarMaterial = true,
-                            backdrop = backdrop,
                         ) {
                             Icon(
                                 imageVector = MiuixIcons.Back,
@@ -216,7 +216,6 @@ internal fun AddAppPage(
                         GlassIconButton(
                             onClick = { showFilter = true },
                             inheritTopBarMaterial = true,
-                            backdrop = backdrop,
                             modifier = Modifier.glassPopupAnchor(
                                 anchor = filterAnchor,
                                 cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
@@ -286,27 +285,43 @@ internal fun AddAppPage(
                     }
 
                     items(filteredApps, key = { it.packageName }) { app ->
-                        val checked = scope.contains(app.packageName) ||
-                            app.packageName in pending
+                        val checked = activeApps.contains(app.packageName) ||
+                            (!systemMode && app.packageName in pending)
 
                         InstalledAppCard(
                             app = app,
                             checked = checked,
                             onToggle = {
-                                when {
-                                    scope.contains(app.packageName) -> {
-                                        App.removeScope(app.packageName)
-                                    }
-
-                                    app.packageName in pending -> {
+                                if (systemMode) {
+                                    if (App.prefs == null) {
                                         Toast.makeText(
                                             context,
-                                            "正在等待 LSPosed 确认",
+                                            "LSPosed 服务未连接",
                                             Toast.LENGTH_SHORT,
                                         ).show()
+                                        return@InstalledAppCard
                                     }
+                                    if (activeApps.contains(app.packageName)) {
+                                        App.removeManagedApp(app.packageName)
+                                    } else {
+                                        App.addManagedApp(app.packageName)
+                                    }
+                                } else {
+                                    when {
+                                        App.scope.contains(app.packageName) -> {
+                                            App.removeScope(app.packageName)
+                                        }
 
-                                    else -> requestScope(app)
+                                        app.packageName in pending -> {
+                                            Toast.makeText(
+                                                context,
+                                                "正在等待 LSPosed 确认",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+
+                                        else -> requestScope(app)
+                                    }
                                 }
                             },
                         )

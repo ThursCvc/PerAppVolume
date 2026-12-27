@@ -24,7 +24,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
@@ -139,7 +139,7 @@ private fun VolumeApp() {
     }
 
     LaunchedEffect(refreshKey) {
-        App.refreshScope()
+        App.refreshState()
     }
 
     val backdrop = rememberLayerBackdrop(backgroundColor = background)
@@ -251,7 +251,6 @@ private fun VolumeApp() {
                                         GlassIconButton(
                                             onClick = openAddApp,
                                             inheritTopBarMaterial = true,
-                                            backdrop = backdrop,
                                         ) {
                                             Icon(
                                                 imageVector = MiuixIcons.Add,
@@ -321,18 +320,13 @@ private fun VolumeApp() {
                         label = "bottom_bar_style",
                     ) { useGlass ->
                         if (useGlass) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 24.dp),
-                                contentAlignment = Alignment.BottomCenter,
-                            ) {
-                                GlassNavigationBar(
-                                    items = navItems,
-                                    selectedIndex = selectedPage,
-                                    onSelect = selectTab,
-                                    backdrop = backdrop,
-                                    modifier = Modifier.widthIn(max = 420.dp),
-                                )
-                            }
+                            GlassNavigationBar(
+                                items = navItems,
+                                selectedIndex = selectedPage,
+                                onSelect = selectTab,
+                                backdrop = backdrop,
+                                modifier = Modifier.width(248.dp),
+                            )
                         } else {
                             NavigationBar(
                                 showDivider = true,

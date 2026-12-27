@@ -112,11 +112,11 @@ private fun ActivationCard(info: FrameworkInfo?) {
         showIndication = true,
         onClick = {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            App.refreshScope()
-            val message = if (active) {
-                "已刷新作用域（${App.scope.size} 个应用）"
-            } else {
-                "请在 LSPosed 中启用模块后重新打开"
+            App.refreshState()
+            val message = when {
+                !active -> "请在 LSPosed 中启用模块后重启"
+                App.hasSystemScope -> "当前：系统框架模式（${App.activeApps.size} 个应用）"
+                else -> "当前：应用作用域模式（${App.activeApps.size} 个应用）"
             }
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         },
@@ -124,7 +124,7 @@ private fun ActivationCard(info: FrameworkInfo?) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(108.dp)
+                .height(116.dp)
                 .clipToBounds(),
         ) {
             Icon(
@@ -144,27 +144,34 @@ private fun ActivationCard(info: FrameworkInfo?) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(16.dp),
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
             ) {
                 Text(
                     text = if (active) "已激活" else "未激活",
                     fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     color = textColor,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
 
                 if (info != null) {
+                    val moduleVersion = remember {
+                        runCatching {
+                            val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+                            "${pkgInfo.versionName ?: "-"} (${pkgInfo.longVersionCode})"
+                        }.getOrNull() ?: "-"
+                    }
                     Text(
-                        text = "${info.version} (${info.versionCode})",
+                        text = moduleVersion,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = textColor,
                     )
+                    Spacer(modifier = Modifier.weight(1f))
                     Text(
-                        text = "API ${info.api}",
+                        text = "API ${info.api} · ${if (App.hasSystemScope) "系统框架" else "应用作用域"}",
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         color = textColor,
                     )
                 } else {
@@ -202,7 +209,7 @@ private fun InfoCard() {
             InfoText("系统版本号", Build.VERSION.INCREMENTAL.ifBlank { "-" })
             InfoText("架构", Build.SUPPORTED_ABIS.firstOrNull() ?: "-")
             InfoText("模块版本", version)
-            InfoText("作用域应用", App.scope.size.toString())
+            InfoText("受控应用", App.activeApps.size.toString())
             InfoText("包名", context.packageName, bottomPadding = 0.dp)
         }
     }

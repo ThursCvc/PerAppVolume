@@ -49,7 +49,7 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
             prefs = remote
             framework = info
             service = bound
-            refreshScope()
+            refreshState()
         }
     }
 
@@ -58,7 +58,9 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
             prefs = null
             framework = null
             service = null
+            hasSystemScope = false
             scope = emptyList()
+            managedApps = emptyList()
         }
     }
 
@@ -69,10 +71,87 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
         var framework by mutableStateOf<FrameworkInfo?>(null)
             private set
 
+        var hasSystemScope by mutableStateOf(false)
+            private set
+
         var scope by mutableStateOf<List<String>>(emptyList())
             private set
 
+        var managedApps by mutableStateOf<List<String>>(emptyList())
+            private set
+
+        /** Active list shown and controlled by the UI according to activation mode. */
+        val activeApps: List<String>
+            get() = if (hasSystemScope) managedApps else scope
+
         private var service by mutableStateOf<XposedService?>(null)
+
+        fun refreshState() {
+            val currentService = service
+            val rawScope = if (currentService == null) {
+                emptyList()
+            } else {
+                runCatching { currentService.scope }.getOrDefault(emptyList())
+            }
+            val systemEnabled = rawScope.any { it == "system" || it == "android" }
+            hasSystemScope = systemEnabled
+            scope = rawScope
+                .filter { it.isNotBlank() && it != "system" && it != "android" }
+                .distinct()
+                .sorted()
+
+            val remote = prefs
+            if (remote == null) {
+                managedApps = emptyList()
+                return
+            }
+
+            remote.edit()
+                .putBoolean(PrefsKeys.SYSTEM_SERVER_ENABLED, systemEnabled)
+                .apply()
+
+            if (!remote.contains(PrefsKeys.MANAGED_APPS)) {
+                if (scope.isNotEmpty()) {
+                    remote.edit()
+                        .putString(PrefsKeys.MANAGED_APPS, PrefsKeys.encodeManagedApps(scope))
+                        .apply()
+                }
+                managedApps = scope
+            } else {
+                managedApps = PrefsKeys.decodeManagedApps(
+                    remote.getString(PrefsKeys.MANAGED_APPS, null),
+                )
+            }
+        }
+
+        fun addManagedApp(packageName: String) {
+            val remote = prefs ?: return
+            if (packageName.isBlank() || packageName == "system" || packageName == "android") {
+                return
+            }
+            if (packageName in managedApps) return
+
+            val updated = (managedApps + packageName).distinct().sorted()
+            val editor = remote.edit()
+                .putString(PrefsKeys.MANAGED_APPS, PrefsKeys.encodeManagedApps(updated))
+            if (!remote.contains(PrefsKeys.volumeKey(packageName))) {
+                editor.putInt(PrefsKeys.volumeKey(packageName), PrefsKeys.DEFAULT_PERCENT)
+            }
+            if (!remote.contains(PrefsKeys.appEnabledKey(packageName))) {
+                editor.putBoolean(PrefsKeys.appEnabledKey(packageName), true)
+            }
+            editor.apply()
+            managedApps = updated
+        }
+
+        fun removeManagedApp(packageName: String) {
+            val remote = prefs ?: return
+            val updated = managedApps.filterNot { it == packageName }
+            remote.edit()
+                .putString(PrefsKeys.MANAGED_APPS, PrefsKeys.encodeManagedApps(updated))
+                .apply()
+            managedApps = updated
+        }
 
         fun requestScope(
             packageName: String,
@@ -95,19 +174,7 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
             val current = service ?: return
             runCatching {
                 current.removeScope(listOf(packageName))
-                refreshScope()
-            }
-        }
-
-        fun refreshScope() {
-            val current = service
-            scope = if (current == null) {
-                emptyList()
-            } else {
-                runCatching { current.scope }
-                    .getOrDefault(emptyList())
-                    .filter { it.isNotBlank() && it != "system" }
-                    .distinct()
+                refreshState()
             }
         }
 

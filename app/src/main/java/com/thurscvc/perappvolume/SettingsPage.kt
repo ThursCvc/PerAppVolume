@@ -85,7 +85,7 @@ internal fun SettingsPage(
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "使用步骤：在 LSPosed 中授权应用，再到音量配置调节\n功能介绍：为每个应用单独设置进入时的媒体音量，也可记住应用内调整过的音量",
+                    text = "系统框架模式（推荐）：在 LSPosed 勾选「系统框架」并重启，无需目标应用媒体音量控制权限\n应用作用域模式：未勾选系统框架时，可在 LSPosed 中逐个勾选目标应用使用",
                     fontSize = 14.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier.padding(16.dp),

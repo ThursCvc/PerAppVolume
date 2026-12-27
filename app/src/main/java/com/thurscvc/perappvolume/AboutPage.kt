@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,13 +50,16 @@ internal fun AboutPage(onBack: () -> Unit) {
     val background = MiuixTheme.colorScheme.surface
     val scrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
     val backdrop = rememberLayerBackdrop(backgroundColor = background)
+    val isContentScrolled by remember {
+        derivedStateOf { scrollBehavior.state.collapsedFraction > 0.05f }
+    }
     val appIcon = remember {
         context.packageManager.getApplicationIcon(context.packageName).toImageBitmap(256)
     }
     val versionName = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull() ?: "2.1.2"
+        }.getOrNull() ?: "2.3.0"
     }
 
     Scaffold(
@@ -64,11 +69,11 @@ internal fun AboutPage(onBack: () -> Unit) {
                 scrollBehavior = scrollBehavior,
                 background = background,
                 backdrop = backdrop,
+                isContentScrolled = isContentScrolled,
                 navigationIcon = {
                     GlassIconButton(
                         onClick = onBack,
                         inheritTopBarMaterial = true,
-                        backdrop = backdrop,
                     ) {
                         Icon(
                             imageVector = MiuixIcons.Back,

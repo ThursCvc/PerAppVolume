@@ -17,10 +17,23 @@ internal fun AppTopBar(
     scrollBehavior: ScrollBehavior,
     background: Color,
     backdrop: Backdrop? = null,
+    isContentScrolled: Boolean? = null,
     navigationIcon: (@Composable () -> Unit)? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    if (backdrop != null) {
+    if (backdrop != null && isContentScrolled != null) {
+        GlassTopAppBar(
+            title = title,
+            isContentScrolled = isContentScrolled,
+            largeTitle = title,
+            backdrop = backdrop,
+            progressiveBlur = true,
+            bandBrush = GlassTopAppBarDefaults.bandBrush(background),
+            scrollBehavior = scrollBehavior,
+            navigationIcon = navigationIcon ?: {},
+            actions = actions ?: {},
+        )
+    } else if (backdrop != null) {
         GlassTopAppBar(
             title = title,
             largeTitle = title,
