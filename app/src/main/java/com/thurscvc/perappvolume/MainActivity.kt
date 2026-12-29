@@ -6,11 +6,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -18,18 +15,23 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,29 +42,45 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.thurscvc.perappvolume.liquid.FloatingBottomBar
+import com.thurscvc.perappvolume.liquid.FloatingBottomBarItem
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
+import top.yukonga.miuix.kmp.basic.SnackbarDuration
+import top.yukonga.miuix.kmp.basic.SnackbarHost
+import top.yukonga.miuix.kmp.basic.SnackbarHostState
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.BlendColorEntry
+import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.glass.GlassNavigationBar
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassNavigationRail
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
+import top.yukonga.miuix.kmp.glass.rememberGlassNavigationRailState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
 import top.yukonga.miuix.kmp.icon.extended.Home
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.icon.extended.Tune
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.nav.core.NavDisplay
 import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
 import top.yukonga.miuix.kmp.nav.core.NavKey
@@ -78,6 +96,8 @@ private sealed interface Route : NavKey {
     data object AddApp : Route
     data object About : Route
 }
+
+internal val LocalShowMessage = compositionLocalOf<(String) -> Unit> { {} }
 
 class MainActivity : ComponentActivity() {
 
@@ -104,26 +124,32 @@ private fun VolumeApp() {
     val background = MiuixTheme.colorScheme.surface
 
     var refreshKey by remember { mutableIntStateOf(0) }
-    var glassEnabled by remember {
-        mutableStateOf(uiPrefs.getBoolean(UiPrefs.GLASS, true))
+    var configScrollToTopKey by remember { mutableIntStateOf(0) }
+    var bottomBarStyle by remember {
+        mutableIntStateOf(UiPrefs.getBottomBarStyle(uiPrefs))
+    }
+    var classicBottomBarBlur by remember {
+        mutableStateOf(uiPrefs.getBoolean(UiPrefs.CLASSIC_BOTTOM_BAR_BLUR, false))
+    }
+    var topBarBlurEnabled by remember {
+        mutableStateOf(uiPrefs.getBoolean(UiPrefs.TOP_BAR_BLUR, false))
     }
 
     val backStack = remember { navBackStackOf(Route.Main) }
+    var lastRoute by remember { mutableStateOf<NavKey?>(Route.Main) }
+    val currentRoute = backStack.lastOrNull()
+    LaunchedEffect(currentRoute) {
+        if (lastRoute == Route.AddApp && currentRoute == Route.Main) {
+            configScrollToTopKey++
+        }
+        lastRoute = currentRoute
+    }
 
     BackHandler(enabled = backStack.size > 1) {
         backStack.removeLastOrNull()
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    val homeBarState = rememberTopAppBarState()
-    val configBarState = rememberTopAppBarState()
-    val settingsBarState = rememberTopAppBarState()
-    val homeBehavior = MiuixScrollBehavior(homeBarState)
-    val configBehavior = MiuixScrollBehavior(configBarState)
-    val settingsBehavior = MiuixScrollBehavior(settingsBarState)
-    val pageScrollBehaviors = remember(homeBehavior, configBehavior, settingsBehavior) {
-        listOf(homeBehavior, configBehavior, settingsBehavior)
-    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -142,11 +168,43 @@ private fun VolumeApp() {
         App.refreshState()
     }
 
-    val backdrop = rememberLayerBackdrop(backgroundColor = background)
+    val bottomBackdrop = rememberLayerBackdrop(backgroundColor = background)
+    val isLargeScreen = rememberIsLargeScreen()
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val useNavigationRail = isLargeScreen && bottomBarStyle == UiPrefs.BOTTOM_BAR_CLASSIC
+    val navRailState = rememberGlassNavigationRailState(
+        initialExpanded = uiPrefs.getBoolean(UiPrefs.NAV_RAIL_EXPANDED, screenWidthDp >= 840),
+    )
+    LaunchedEffect(navRailState.expanded) {
+        uiPrefs.edit().putBoolean(UiPrefs.NAV_RAIL_EXPANDED, navRailState.expanded).apply()
+    }
+    val railStartInset: () -> Dp = remember(useNavigationRail, navRailState) {
+        {
+            if (useNavigationRail) {
+                (GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth) *
+                    navRailState.progress
+            } else {
+                0.dp
+            }
+        }
+    }
+    val railCenterObstructionStart: () -> Dp = remember(useNavigationRail, navRailState) {
+        {
+            if (useNavigationRail && !navRailState.expanded && navRailState.collapsedWidth > 0.dp) {
+                navRailState.collapsedStart
+            } else {
+                Dp.Unspecified
+            }
+        }
+    }
     val navigationBottom = WindowInsets.navigationBars
         .asPaddingValues()
         .calculateBottomPadding()
-    val contentBottom = navigationBottom + if (glassEnabled) 96.dp else 80.dp
+    val contentBottom = navigationBottom + when {
+        useNavigationRail -> 16.dp
+        bottomBarStyle == UiPrefs.BOTTOM_BAR_CLASSIC -> 80.dp
+        else -> 96.dp
+    }
     val systemCornerRadius = rememberNavSystemCornerRadius()
     val navCornerRadius = if (systemCornerRadius > 0.dp) {
         systemCornerRadius
@@ -166,7 +224,7 @@ private fun VolumeApp() {
     var selectedPage by remember { mutableIntStateOf(0) }
     var pendingTab by remember { mutableStateOf<Int?>(null) }
 
-    // Keep indicator/title responsive to swipes without flickering through
+    // Keep indicator responsive to swipes without flickering through
     // intermediate pages during programmatic tab jumps (e.g. 0 -> 2).
     LaunchedEffect(pagerState) {
         snapshotFlow { Triple(pagerState.settledPage, pagerState.targetPage, pagerState.isScrollInProgress) }
@@ -204,154 +262,240 @@ private fun VolumeApp() {
         }
     }
 
-    val title = when (selectedPage) {
-        0 -> "音量控制"
-        1 -> "音量配置"
-        else -> "设置"
-    }
-
     val openAddApp: () -> Unit = {
         if (backStack.lastOrNull() != Route.AddApp) {
             backStack.add(Route.AddApp)
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(background),
+    val snackbarHostState = remember { SnackbarHostState() }
+    var snackbarJob by remember { mutableStateOf<Job?>(null) }
+    val showMessage: (String) -> Unit = { message ->
+        snackbarJob?.cancel()
+        snackbarJob = coroutineScope.launch {
+            snackbarHostState.newestSnackbarData()?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Short,
+            )
+        }
+    }
+    val snackbarBottom = if (backStack.lastOrNull() == Route.Main) {
+        contentBottom + 8.dp
+    } else {
+        navigationBottom + 16.dp
+    }
+
+    CompositionLocalProvider(
+        LocalTopBarBlurEnabled provides topBarBlurEnabled,
+        LocalShowMessage provides showMessage,
+        LocalIsLargeScreen provides isLargeScreen,
     ) {
-        NavDisplay(
-            backStack = backStack,
-            onBack = {
-                if (backStack.size > 1) backStack.removeLastOrNull()
-            },
-            transition = NavTransitions.MiuixDefault,
-            effects = NavDisplayEffects(
-                cornerClipRadius = navCornerRadius,
-                dimAmount = 0.5f,
-            ),
-            modifier = Modifier.fillMaxSize(),
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(background),
         ) {
-            entry<Route.Main> {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    Scaffold(
-                        topBar = {
-                            AppTopBar(
-                                title = title,
-                                scrollBehavior = pageScrollBehaviors[selectedPage],
-                                background = background,
-                                backdrop = backdrop,
-                                actions = {
-                                    AnimatedVisibility(
-                                        visible = selectedPage == 1,
-                                        enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f),
-                                        exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.85f),
-                                    ) {
-                                        GlassIconButton(
-                                            onClick = openAddApp,
-                                            inheritTopBarMaterial = true,
-                                        ) {
-                                            Icon(
-                                                imageVector = MiuixIcons.Add,
-                                                contentDescription = "添加应用",
+            NavDisplay(
+                backStack = backStack,
+                onBack = {
+                    if (backStack.size > 1) backStack.removeLastOrNull()
+                },
+                transition = NavTransitions.MiuixDefault,
+                effects = NavDisplayEffects(
+                    cornerClipRadius = navCornerRadius,
+                    dimAmount = 0.5f,
+                ),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                entry<Route.Main> {
+                    CompositionLocalProvider(
+                        LocalUseNavigationRail provides useNavigationRail,
+                        LocalRailStartInset provides railStartInset,
+                        LocalRailCenterObstructionStart provides railCenterObstructionStart,
+                    ) {
+                        Scaffold(
+                            containerColor = Color.Transparent,
+                        ) { _ ->
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .layerBackdrop(bottomBackdrop)
+                                        .background(background),
+                                ) {
+                                    HorizontalPager(
+                                        state = pagerState,
+                                        modifier = Modifier.fillMaxSize(),
+                                    ) { page ->
+                                        when (page) {
+                                            0 -> HomePage(
+                                                bottomSpace = contentBottom + 12.dp,
+                                            )
+
+                                            1 -> ConfigPage(
+                                                bottomSpace = contentBottom + 12.dp,
+                                                refreshKey = refreshKey,
+                                                scrollToTopKey = configScrollToTopKey,
+                                                onAddApp = openAddApp,
+                                            )
+
+                                            else -> SettingsPage(
+                                                bottomSpace = contentBottom + 12.dp,
+                                                popupBackdrop = bottomBackdrop.takeIf { isRuntimeShaderSupported() },
+                                                bottomBarStyle = bottomBarStyle,
+                                                onBottomBarStyleChange = { bottomBarStyle = it },
+                                                classicBottomBarBlur = classicBottomBarBlur,
+                                                onClassicBottomBarBlurChange = { classicBottomBarBlur = it },
+                                                topBarBlurEnabled = topBarBlurEnabled,
+                                                onTopBarBlurChange = { topBarBlurEnabled = it },
+                                                onAbout = {
+                                                    if (backStack.lastOrNull() != Route.About) {
+                                                        backStack.add(Route.About)
+                                                    }
+                                                },
                                             )
                                         }
                                     }
-                                },
-                            )
-                        },
-                        containerColor = Color.Transparent,
-                    ) { innerPadding ->
-                        // Only the scrollable content lives inside layerBackdrop so
-                        // GlassTopAppBar and GlassNavigationBar never sample themselves.
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .layerBackdrop(backdrop)
-                                .background(background),
-                        ) {
-                            HorizontalPager(
-                                state = pagerState,
-                                modifier = Modifier.fillMaxSize(),
-                            ) { page ->
-                                when (page) {
-                                    0 -> HomePage(
-                                        modifier = Modifier,
-                                        scrollBehavior = pageScrollBehaviors[page],
-                                        topPadding = innerPadding.calculateTopPadding(),
-                                        bottomSpace = contentBottom + 12.dp,
-                                    )
-
-                                    1 -> ConfigPage(
-                                        modifier = Modifier,
-                                        scrollBehavior = pageScrollBehaviors[page],
-                                        topPadding = innerPadding.calculateTopPadding(),
-                                        bottomSpace = contentBottom + 12.dp,
-                                        refreshKey = refreshKey,
-                                        onAddApp = openAddApp,
-                                    )
-
-                                    else -> SettingsPage(
-                                        modifier = Modifier,
-                                        scrollBehavior = pageScrollBehaviors[page],
-                                        topPadding = innerPadding.calculateTopPadding(),
-                                        bottomSpace = contentBottom + 12.dp,
-                                        glassEnabled = glassEnabled,
-                                        onGlassChange = { glassEnabled = it },
-                                        onAbout = {
-                                            if (backStack.lastOrNull() != Route.About) {
-                                                backStack.add(Route.About)
-                                            }
-                                        },
-                                    )
                                 }
-                            }
-                        }
-                    }
 
-                    AnimatedContent(
-                        targetState = glassEnabled,
-                        transitionSpec = {
-                            (fadeIn(tween(200)) + slideInVertically { it / 3 }) togetherWith
-                                (fadeOut(tween(150)) + slideOutVertically { it / 3 })
-                        },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        label = "bottom_bar_style",
-                    ) { useGlass ->
-                        if (useGlass) {
-                            GlassNavigationBar(
-                                items = navItems,
-                                selectedIndex = selectedPage,
-                                onSelect = selectTab,
-                                backdrop = backdrop,
-                                modifier = Modifier.width(248.dp),
-                            )
-                        } else {
-                            NavigationBar(
-                                showDivider = true,
-                            ) {
-                                tabs.forEachIndexed { index, label ->
-                                    NavigationBarItem(
-                                        selected = selectedPage == index,
-                                        onClick = { selectTab(index) },
-                                        icon = icons[index],
-                                        label = label,
+                                if (useNavigationRail) {
+                                    GlassNavigationRail(
+                                        items = navItems,
+                                        selectedIndex = selectedPage,
+                                        onSelect = selectTab,
+                                        backdrop = bottomBackdrop.takeIf { isRuntimeShaderSupported() },
+                                        state = navRailState,
+                                        expandContentDescription = "展开侧边栏",
+                                        collapseContentDescription = "收起侧边栏",
                                     )
+                                } else {
+                                    AnimatedContent(
+                                        targetState = bottomBarStyle,
+                                        transitionSpec = {
+                                            (fadeIn(tween(200)) + slideInVertically { it / 3 }) togetherWith
+                                                (fadeOut(tween(150)) + slideOutVertically { it / 3 })
+                                        },
+                                        modifier = Modifier.align(Alignment.BottomCenter),
+                                        label = "bottom_bar_style",
+                                    ) { style ->
+                                        when (style) {
+                                            UiPrefs.BOTTOM_BAR_IOS -> {
+                                                val bottomPadding = if (navigationBottom != 0.dp) {
+                                                    8.dp + navigationBottom
+                                                } else {
+                                                    28.dp
+                                                }
+                                                FloatingBottomBar(
+                                                    modifier = Modifier
+                                                        .widthIn(max = 400.dp)
+                                                        .pointerInput(Unit) { detectTapGestures { } }
+                                                        .padding(start = 28.dp, end = 28.dp, bottom = bottomPadding),
+                                                    selectedIndex = selectedPage,
+                                                    onSelected = selectTab,
+                                                    backdrop = bottomBackdrop,
+                                                    tabsCount = tabs.size,
+                                                    isBlurEnabled = isRuntimeShaderSupported(),
+                                                ) { activateTab ->
+                                                    tabs.forEachIndexed { index, label ->
+                                                        FloatingBottomBarItem(
+                                                            selected = selectedPage == index,
+                                                            onClick = { activateTab(index) },
+                                                            modifier = Modifier.defaultMinSize(minWidth = 80.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = icons[index],
+                                                                contentDescription = label,
+                                                            )
+                                                            Text(
+                                                                text = label,
+                                                                fontSize = 11.sp,
+                                                                lineHeight = 14.sp,
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                                overflow = TextOverflow.Visible,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            UiPrefs.BOTTOM_BAR_OS4 -> {
+                                                GlassNavigationBar(
+                                                    items = navItems,
+                                                    selectedIndex = selectedPage,
+                                                    onSelect = selectTab,
+                                                    backdrop = bottomBackdrop.takeIf { isRuntimeShaderSupported() },
+                                                    modifier = Modifier
+                                                        .pointerInput(Unit) { detectTapGestures { } }
+                                                        .width(248.dp),
+                                                )
+                                            }
+
+                                            else -> {
+                                                val blurActive = classicBottomBarBlur && isRuntimeShaderSupported()
+                                                val barColor = if (blurActive) Color.Transparent else background
+                                                Box(
+                                                    modifier = Modifier
+                                                        .then(
+                                                            if (blurActive) {
+                                                                Modifier.textureBlur(
+                                                                    backdrop = bottomBackdrop,
+                                                                    shape = RectangleShape,
+                                                                    blurRadius = 25f,
+                                                                    colors = BlurDefaults.blurColors(
+                                                                        blendColors = listOf(
+                                                                            BlendColorEntry(color = background.copy(alpha = 0.8f)),
+                                                                        ),
+                                                                    ),
+                                                                )
+                                                            } else {
+                                                                Modifier
+                                                            },
+                                                        )
+                                                        .background(barColor)
+                                                        .pointerInput(Unit) { detectTapGestures { } },
+                                                ) {
+                                                    NavigationBar(
+                                                        color = barColor,
+                                                        showDivider = true,
+                                                    ) {
+                                                        tabs.forEachIndexed { index, label ->
+                                                            NavigationBarItem(
+                                                                selected = selectedPage == index,
+                                                                onClick = { selectTab(index) },
+                                                                icon = icons[index],
+                                                                label = label,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                entry<Route.AddApp> {
+                    AddAppPage(onBack = { backStack.removeLastOrNull() })
+                }
+
+                entry<Route.About> {
+                    AboutPage(onBack = { backStack.removeLastOrNull() })
+                }
             }
 
-            entry<Route.AddApp> {
-                AddAppPage(onBack = { backStack.removeLastOrNull() })
-            }
-
-            entry<Route.About> {
-                AboutPage(onBack = { backStack.removeLastOrNull() })
-            }
+            SnackbarHost(
+                state = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .widthIn(max = 480.dp)
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = snackbarBottom),
+            )
         }
     }
 }

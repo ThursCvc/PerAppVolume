@@ -22,11 +22,35 @@ data class FrameworkInfo(
 
 class App : Application(), XposedServiceHelper.OnServiceListener {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val bindTimeoutRunnable = Runnable {
+        if (service == null && framework != null) {
+            framework = null
+            hasSystemScope = false
+            UiPrefs.get(this).edit()
+                .putBoolean(UiPrefs.LAST_ACTIVE, false)
+                .apply()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        appContext = applicationContext
 
-        val hidden = UiPrefs.get(this).getBoolean(UiPrefs.HIDE_ICON, false)
+        val uiPrefs = UiPrefs.get(this)
+        val hidden = uiPrefs.getBoolean(UiPrefs.HIDE_ICON, false)
         setLauncherVisible(this, !hidden)
+
+        if (uiPrefs.getBoolean(UiPrefs.LAST_ACTIVE, false)) {
+            framework = FrameworkInfo(
+                name = "LSPosed",
+                version = "",
+                versionCode = 0L,
+                api = uiPrefs.getInt(UiPrefs.LAST_API, 100),
+            )
+            hasSystemScope = uiPrefs.getBoolean(UiPrefs.LAST_SYSTEM_SCOPE, false)
+            mainHandler.postDelayed(bindTimeoutRunnable, 500L)
+        }
 
         XposedServiceHelper.registerListener(this)
     }
@@ -45,26 +69,37 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
             bound.getRemotePreferences(PrefsKeys.GROUP)
         }.getOrNull()
 
-        Handler(Looper.getMainLooper()).post {
+        mainHandler.post {
+            mainHandler.removeCallbacks(bindTimeoutRunnable)
             prefs = remote
             framework = info
             service = bound
             refreshState()
+            UiPrefs.get(this).edit()
+                .putBoolean(UiPrefs.LAST_ACTIVE, info != null)
+                .putInt(UiPrefs.LAST_API, info?.api ?: 100)
+                .putBoolean(UiPrefs.LAST_SYSTEM_SCOPE, hasSystemScope)
+                .apply()
         }
     }
 
     override fun onServiceDied(bound: XposedService) {
-        Handler(Looper.getMainLooper()).post {
+        mainHandler.post {
+            mainHandler.removeCallbacks(bindTimeoutRunnable)
             prefs = null
             framework = null
             service = null
             hasSystemScope = false
             scope = emptyList()
             managedApps = emptyList()
+            UiPrefs.get(this).edit()
+                .putBoolean(UiPrefs.LAST_ACTIVE, false)
+                .apply()
         }
     }
 
     companion object {
+        private var appContext: Context? = null
         var prefs by mutableStateOf<SharedPreferences?>(null)
             private set
 
@@ -87,14 +122,15 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
         private var service by mutableStateOf<XposedService?>(null)
 
         fun refreshState() {
-            val currentService = service
-            val rawScope = if (currentService == null) {
-                emptyList()
-            } else {
-                runCatching { currentService.scope }.getOrDefault(emptyList())
-            }
+            val currentService = service ?: return
+            val rawScope = runCatching { currentService.scope }.getOrDefault(emptyList())
             val systemEnabled = rawScope.any { it == "system" || it == "android" }
             hasSystemScope = systemEnabled
+            appContext?.let { ctx ->
+                UiPrefs.get(ctx).edit()
+                    .putBoolean(UiPrefs.LAST_SYSTEM_SCOPE, systemEnabled)
+                    .apply()
+            }
             scope = rawScope
                 .filter { it.isNotBlank() && it != "system" && it != "android" }
                 .distinct()
@@ -124,33 +160,50 @@ class App : Application(), XposedServiceHelper.OnServiceListener {
             }
         }
 
-        fun addManagedApp(packageName: String) {
+        fun addManagedApp(appKey: String) {
             val remote = prefs ?: return
-            if (packageName.isBlank() || packageName == "system" || packageName == "android") {
+            val pkg = PrefsKeys.parsePackageName(appKey)
+            if (pkg.isBlank() || pkg == "system" || pkg == "android") {
                 return
             }
-            if (packageName in managedApps) return
+            if (appKey in managedApps) return
 
-            val updated = (managedApps + packageName).distinct().sorted()
+            val updated = (managedApps + appKey).distinct().sorted()
             val editor = remote.edit()
                 .putString(PrefsKeys.MANAGED_APPS, PrefsKeys.encodeManagedApps(updated))
-            if (!remote.contains(PrefsKeys.volumeKey(packageName))) {
-                editor.putInt(PrefsKeys.volumeKey(packageName), PrefsKeys.DEFAULT_PERCENT)
+            if (!remote.contains(PrefsKeys.volumeKey(appKey))) {
+                editor.putInt(PrefsKeys.volumeKey(appKey), PrefsKeys.DEFAULT_PERCENT)
             }
-            if (!remote.contains(PrefsKeys.appEnabledKey(packageName))) {
-                editor.putBoolean(PrefsKeys.appEnabledKey(packageName), true)
+            if (!remote.contains(PrefsKeys.appEnabledKey(appKey))) {
+                editor.putBoolean(PrefsKeys.appEnabledKey(appKey), true)
             }
             editor.apply()
             managedApps = updated
         }
 
-        fun removeManagedApp(packageName: String) {
+        fun removeManagedApp(appKey: String) {
             val remote = prefs ?: return
-            val updated = managedApps.filterNot { it == packageName }
+            val updated = managedApps.filterNot { it == appKey }
             remote.edit()
                 .putString(PrefsKeys.MANAGED_APPS, PrefsKeys.encodeManagedApps(updated))
                 .apply()
             managedApps = updated
+        }
+
+        fun clearAppConfig(context: Context, appKey: String) {
+            prefs?.edit()
+                ?.remove(PrefsKeys.volumeKey(appKey))
+                ?.remove(PrefsKeys.appEnabledKey(appKey))
+                ?.remove(PrefsKeys.rememberKey(appKey))
+                ?.remove(PrefsKeys.rememberedValueKey(appKey))
+                ?.remove(PrefsKeys.backgroundReadKey(appKey))
+                ?.remove(PrefsKeys.lockKey(appKey))
+                ?.remove(PrefsKeys.restoreKey(appKey))
+                ?.apply()
+            RememberStore.remove(context, appKey)
+            UiPrefs.get(context).edit()
+                .remove(UiPrefs.cardExpandedKey(appKey))
+                .apply()
         }
 
         fun requestScope(

@@ -5,11 +5,18 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Handler
 import android.os.Looper
-import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,12 +30,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,16 +51,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.libxposed.service.XposedService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Checkbox
@@ -57,12 +74,14 @@ import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
+import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
+import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRow
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
 import top.yukonga.miuix.kmp.glass.glassPopupAnchor
 import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
@@ -75,6 +94,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import kotlin.math.roundToInt
 
 private enum class AppFilter {
     All,
@@ -83,11 +103,15 @@ private enum class AppFilter {
 }
 
 private data class InstalledApp(
+    val userId: Int,
     val packageName: String,
     val label: String,
     val icon: ImageBitmap?,
     val isSystem: Boolean,
-)
+) {
+    val appKey: String
+        get() = PrefsKeys.appKey(packageName, userId)
+}
 
 @Composable
 internal fun AddAppPage(
@@ -95,36 +119,120 @@ internal fun AddAppPage(
 ) {
     val context = LocalContext.current
     val background = MiuixTheme.colorScheme.surface
+    val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
     val navigationBottom = WindowInsets.navigationBars
         .asPaddingValues()
         .calculateBottomPadding()
     val topAppBarState = rememberTopAppBarState()
     val scrollBehavior = MiuixScrollBehavior(topAppBarState)
+    val listState = rememberLazyListState()
     val backdrop = rememberLayerBackdrop(backgroundColor = background)
+    val isListAtTop by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        }
+    }
+    LaunchedEffect(isListAtTop) {
+        if (isListAtTop) {
+            scrollBehavior.state.contentOffset = 0f
+        }
+    }
+    val isContentScrolled by remember {
+        derivedStateOf {
+            scrollBehavior.state.collapsedFraction > 0.05f ||
+                listState.firstVisibleItemIndex > 0 ||
+                listState.firstVisibleItemScrollOffset > 4
+        }
+    }
     val filterAnchor = rememberGlassPopupAnchor()
     var showFilter by remember { mutableStateOf(false) }
+    var pullDownOffsetPx by remember { mutableFloatStateOf(0f) }
 
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(AppFilter.User) }
+    var selectedSpaceIndex by remember { mutableIntStateOf(0) }
     var pending by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var mainApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var subspaceUsers by remember { mutableStateOf<List<SubspaceUser>>(emptyList()) }
+    var subspaceApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    val subspaceIcons = remember { mutableStateMapOf<String, ImageBitmap>() }
     var loading by remember { mutableStateOf(true) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val showMessage = LocalShowMessage.current
     val systemMode = App.hasSystemScope
     val activeApps = App.activeApps
+    val initialPinnedApps = remember { activeApps.toSet() }
 
-    LaunchedEffect(Unit) {
-        installedApps = withContext(Dispatchers.IO) {
-            loadInstalledApps(context)
+    val spaces = remember(subspaceUsers) {
+        listOf(SubspaceUser(0, "机主")) + subspaceUsers
+    }
+    val currentSpace = spaces.getOrElse(selectedSpaceIndex) { spaces.first() }
+
+    LaunchedEffect(systemMode) {
+        val localDeferred = async(Dispatchers.IO) { loadInstalledApps(context) }
+        val subspaceDeferred = if (systemMode) {
+            async(Dispatchers.IO) { SubspaceBridge.querySubspaces(context) }
+        } else {
+            null
         }
+
+        val loadedMain = localDeferred.await()
+        val mainIconMap = loadedMain.mapNotNull { app ->
+            app.icon?.let { app.packageName to it }
+        }.toMap()
+
+        val snapshot = subspaceDeferred?.await()
+        val loadedSubspaceUsers: List<SubspaceUser>
+        val loadedSubspaceApps: List<InstalledApp>
+        if (snapshot != null && snapshot.users.isNotEmpty()) {
+            loadedSubspaceUsers = snapshot.users
+            loadedSubspaceApps = snapshot.apps.map { info ->
+                val mainIcon = mainIconMap[info.packageName]
+                val cached = if (mainIcon == null) {
+                    withContext(Dispatchers.IO) {
+                        SubspaceBridge.loadCachedIcon(context, info.userId, info.packageName)
+                    }
+                } else {
+                    null
+                }
+                val initialIcon = mainIcon ?: cached
+                if (initialIcon != null) {
+                    subspaceIcons[PrefsKeys.appKey(info.packageName, info.userId)] = initialIcon
+                }
+                InstalledApp(
+                    userId = info.userId,
+                    packageName = info.packageName,
+                    label = info.label,
+                    icon = initialIcon,
+                    isSystem = info.isSystem,
+                )
+            }
+        } else {
+            loadedSubspaceUsers = emptyList()
+            loadedSubspaceApps = emptyList()
+        }
+
+        // Publish main apps, subspaces, and loading flag together in one frame
+        // so the list never flashes halfway down the screen beneath the spinner.
+        mainApps = loadedMain
+        subspaceUsers = loadedSubspaceUsers
+        subspaceApps = loadedSubspaceApps
         loading = false
     }
 
-    val filteredApps = remember(query, installedApps, activeApps, pending, filter) {
+    val currentSpaceApps = remember(currentSpace.userId, mainApps, subspaceApps) {
+        if (currentSpace.userId == 0) {
+            mainApps
+        } else {
+            subspaceApps.filter { it.userId == currentSpace.userId }
+        }
+    }
+
+    val filteredApps = remember(query, currentSpaceApps, initialPinnedApps, filter) {
         val byType = when (filter) {
-            AppFilter.All -> installedApps
-            AppFilter.System -> installedApps.filter { it.isSystem }
-            AppFilter.User -> installedApps.filterNot { it.isSystem }
+            AppFilter.All -> currentSpaceApps
+            AppFilter.System -> currentSpaceApps.filter { it.isSystem }
+            AppFilter.User -> currentSpaceApps.filterNot { it.isSystem }
         }
         val filtered = if (query.isBlank()) {
             byType
@@ -137,9 +245,30 @@ internal fun AddAppPage(
 
         filtered.sortedWith(
             compareByDescending<InstalledApp> {
-                activeApps.contains(it.packageName) || it.packageName in pending
+                it.appKey in initialPinnedApps
             }.thenBy { it.label.lowercase() },
         )
+    }
+
+    // Lazily load missing icons for the visible secondary space without blocking UI.
+    LaunchedEffect(currentSpace.userId, filteredApps) {
+        val uid = currentSpace.userId
+        if (uid <= 0 || filteredApps.isEmpty()) return@LaunchedEffect
+        val missing = filteredApps
+            .filter { subspaceIcons[it.appKey] == null }
+            .map { it.packageName }
+        if (missing.isEmpty()) return@LaunchedEffect
+        SubspaceBridge.fetchIcons(
+            context = context,
+            userId = uid,
+            packages = missing,
+        ) { batch ->
+            mainHandler.post {
+                batch.forEach { (pkg, bmp) ->
+                    subspaceIcons[PrefsKeys.appKey(pkg, uid)] = bmp
+                }
+            }
+        }
     }
 
     fun requestScope(app: InstalledApp) {
@@ -159,11 +288,7 @@ internal fun AddAppPage(
                 override fun onScopeRequestFailed(message: String) {
                     mainHandler.post {
                         pending = pending - app.packageName
-                        Toast.makeText(
-                            context,
-                            message.ifBlank { "作用域请求失败" },
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                        showMessage(message.ifBlank { "作用域请求失败" })
                     }
                 }
             },
@@ -192,6 +317,8 @@ internal fun AddAppPage(
         )
     }
 
+    val isLargeScreen = LocalIsLargeScreen.current
+
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
@@ -201,10 +328,10 @@ internal fun AddAppPage(
                     scrollBehavior = scrollBehavior,
                     background = background,
                     backdrop = backdrop,
+                    isContentScrolled = isContentScrolled,
                     navigationIcon = {
-                        GlassIconButton(
+                        AppTopBarIconButton(
                             onClick = onBack,
-                            inheritTopBarMaterial = true,
                         ) {
                             Icon(
                                 imageVector = MiuixIcons.Back,
@@ -213,9 +340,8 @@ internal fun AddAppPage(
                         }
                     },
                     actions = {
-                        GlassIconButton(
+                        AppTopBarIconButton(
                             onClick = { showFilter = true },
-                            inheritTopBarMaterial = true,
                             modifier = Modifier.glassPopupAnchor(
                                 anchor = filterAnchor,
                                 cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
@@ -228,103 +354,198 @@ internal fun AddAppPage(
                             )
                         }
                     },
+                    bottomContent = {
+                        CenteredMaxWidth(
+                            maxWidth = if (isLargeScreen) 960.dp else Dp.Unspecified,
+                        ) {
+                            SearchField(
+                                query = query,
+                                onQueryChange = { query = it },
+                                scrollBehavior = scrollBehavior,
+                                listState = listState,
+                                backdrop = backdrop,
+                                pullDownOffsetPx = { pullDownOffsetPx },
+                            )
+                        }
+                    },
                 )
             },
         ) { innerPadding ->
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .layerBackdrop(backdrop)
                     .background(background),
             ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .scrollEndHaptic()
-                        .overScrollVertical()
-                        .nestedScroll(scrollBehavior.nestedScrollConnection),
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        top = innerPadding.calculateTopPadding() + 12.dp,
-                        end = 12.dp,
-                        bottom = navigationBottom + 24.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    item {
-                        SearchField(
-                            query = query,
-                            onQueryChange = { query = it },
-                        )
-                    }
-
-                    if (loading) {
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 48.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(32.dp),
-                                )
-                            }
+                val useTwoColumns = (maxWidth - 24.dp) >= TWO_COLUMN_WIDTH_DP.dp
+                val onToggleApp: (InstalledApp) -> Unit = { app ->
+                    if (systemMode) {
+                        if (App.prefs == null) {
+                            showMessage("LSPosed 服务未连接")
+                        } else if (activeApps.contains(app.appKey)) {
+                            App.removeManagedApp(app.appKey)
+                        } else {
+                            App.addManagedApp(app.appKey)
                         }
-                    } else if (filteredApps.isEmpty()) {
-                        item {
-                            Text(
-                                text = "没有找到应用",
-                                fontSize = 14.sp,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 24.dp),
+                    } else {
+                        when {
+                            App.scope.contains(app.packageName) -> App.removeScope(app.packageName)
+                            app.packageName in pending -> showMessage("正在等待 LSPosed 确认")
+                            else -> requestScope(app)
+                        }
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = loading,
+                    transitionSpec = {
+                        if (!targetState) {
+                            (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                                slideInVertically(
+                                    animationSpec = tween(300, easing = FastOutSlowInEasing),
+                                    initialOffsetY = { (it * 0.04f).roundToInt().coerceAtMost(72) },
+                                )) togetherWith fadeOut(tween(150, easing = FastOutSlowInEasing))
+                        } else {
+                            fadeIn(tween(150)) togetherWith fadeOut(tween(150))
+                        }
+                    },
+                    label = "add_app_list_appear",
+                ) { isLoading ->
+                    if (isLoading) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(
+                                    top = innerPadding.calculateTopPadding() + 48.dp,
+                                    bottom = navigationBottom + 24.dp,
+                                ),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(32.dp),
                             )
                         }
-                    }
-
-                    items(filteredApps, key = { it.packageName }) { app ->
-                        val checked = activeApps.contains(app.packageName) ||
-                            (!systemMode && app.packageName in pending)
-
-                        InstalledAppCard(
-                            app = app,
-                            checked = checked,
-                            onToggle = {
-                                if (systemMode) {
-                                    if (App.prefs == null) {
-                                        Toast.makeText(
-                                            context,
-                                            "LSPosed 服务未连接",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                        return@InstalledAppCard
-                                    }
-                                    if (activeApps.contains(app.packageName)) {
-                                        App.removeManagedApp(app.packageName)
-                                    } else {
-                                        App.addManagedApp(app.packageName)
-                                    }
-                                } else {
-                                    when {
-                                        App.scope.contains(app.packageName) -> {
-                                            App.removeScope(app.packageName)
-                                        }
-
-                                        app.packageName in pending -> {
-                                            Toast.makeText(
-                                                context,
-                                                "正在等待 LSPosed 确认",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-
-                                        else -> requestScope(app)
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .scrollEndHaptic()
+                                .overScrollVertical(
+                                    onOffsetChanged = { offset ->
+                                        pullDownOffsetPx = offset.coerceAtLeast(0f)
+                                    },
+                                )
+                                .nestedScroll(scrollBehavior.nestedScrollConnection),
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                top = innerPadding.calculateTopPadding() + 4.dp,
+                                end = 12.dp,
+                                bottom = navigationBottom + 24.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (spaces.size > 1) {
+                                item(key = "space_selector") {
+                                    CenteredMaxWidth(
+                                        maxWidth = if (isLargeScreen) 960.dp else Dp.Unspecified,
+                                    ) {
+                                        GlassSegmentedTabRow(
+                                            tabs = spaces.map { it.label },
+                                            selectedIndex = selectedSpaceIndex.coerceIn(0, spaces.lastIndex),
+                                            onSelect = { idx ->
+                                                selectedSpaceIndex = idx.coerceIn(0, spaces.lastIndex)
+                                            },
+                                            backdrop = backdrop,
+                                            surfaceAlpha = 0f,
+                                            stroke = null,
+                                            shadow = null,
+                                            trackColor = MiuixTheme.colorScheme.surfaceContainer,
+                                            indicatorColor = if (isDark) {
+                                                MiuixTheme.colorScheme.surfaceContainerHigh
+                                            } else {
+                                                MiuixTheme.colorScheme.surface
+                                            },
+                                            selectedContentColor = MiuixTheme.colorScheme.onSurface,
+                                            contentColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
                                     }
                                 }
-                            },
-                        )
+                            }
+
+                            if (filteredApps.isEmpty()) {
+                                item(key = "empty_hint") {
+                                    Text(
+                                        text = if (currentSpace.userId > 0) {
+                                            "未读取到该空间的应用，请先解锁进一次副空间后重试"
+                                        } else {
+                                            "没有找到应用"
+                                        },
+                                        fontSize = 14.sp,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 24.dp),
+                                    )
+                                }
+                            }
+
+                            if (useTwoColumns) {
+                                val rows = filteredApps.chunked(2)
+                                items(rows, key = { row -> row.joinToString("|") { it.appKey } }) { rowApps ->
+                                    CenteredMaxWidth(maxWidth = 960.dp) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            rowApps.forEach { app ->
+                                                val checked = activeApps.contains(app.appKey) ||
+                                                    (!systemMode && app.packageName in pending)
+                                                val icon = if (app.userId == 0) {
+                                                    app.icon
+                                                } else {
+                                                    subspaceIcons[app.appKey] ?: app.icon
+                                                }
+                                                Box(modifier = Modifier.weight(1f)) {
+                                                    InstalledAppCard(
+                                                        app = app,
+                                                        icon = icon,
+                                                        checked = checked,
+                                                        onToggle = { onToggleApp(app) },
+                                                    )
+                                                }
+                                            }
+                                            if (rowApps.size == 1) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                items(filteredApps, key = { it.appKey }) { app ->
+                                    CenteredMaxWidth(
+                                        maxWidth = if (isLargeScreen) 640.dp else Dp.Unspecified,
+                                    ) {
+                                        val checked = activeApps.contains(app.appKey) ||
+                                            (!systemMode && app.packageName in pending)
+                                        val icon = if (app.userId == 0) {
+                                            app.icon
+                                        } else {
+                                            subspaceIcons[app.appKey] ?: app.icon
+                                        }
+
+                                        InstalledAppCard(
+                                            app = app,
+                                            icon = icon,
+                                            checked = checked,
+                                            onToggle = { onToggleApp(app) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -351,11 +572,22 @@ internal fun AddAppPage(
 private fun SearchField(
     query: String,
     onQueryChange: (String) -> Unit,
+    scrollBehavior: ScrollBehavior,
+    listState: LazyListState,
+    backdrop: Backdrop?,
+    pullDownOffsetPx: () -> Float,
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
+    TopBarPinnedSurface(
+        scrollBehavior = scrollBehavior,
+        listState = listState,
+        backdrop = backdrop,
         cornerRadius = 28.dp,
+        pullDownOffsetPx = pullDownOffsetPx,
         insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(top = 12.dp, bottom = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -394,6 +626,7 @@ private fun SearchField(
 @Composable
 private fun InstalledAppCard(
     app: InstalledApp,
+    icon: ImageBitmap?,
     checked: Boolean,
     onToggle: () -> Unit,
 ) {
@@ -409,9 +642,9 @@ private fun InstalledAppCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (app.icon != null) {
+            if (icon != null) {
                 Image(
-                    bitmap = app.icon,
+                    bitmap = icon,
                     contentDescription = null,
                     modifier = Modifier
                         .size(44.dp)
@@ -422,7 +655,8 @@ private fun InstalledAppCard(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(RoundedCornerShape(11.dp)),
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(MiuixTheme.colorScheme.surfaceContainerHigh),
                 )
             }
 
@@ -479,7 +713,7 @@ private fun loadInstalledApps(context: Context): List<InstalledApp> {
                 ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
                 )) != 0
 
-            InstalledApp(info.packageName, label, icon, isSystem)
+            InstalledApp(0, info.packageName, label, icon, isSystem)
         }
         .sortedBy { it.label.lowercase() }
         .toList()
