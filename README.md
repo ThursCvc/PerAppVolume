@@ -47,6 +47,8 @@ app/build/outputs/apk/release/app-release.apk
 
 - Miuix: <https://github.com/compose-miuix-ui/miuix>
 - LSPosed: <https://github.com/LSPosed/LSPosed>
+- KernelSU: <https://github.com/tiann/KernelSU>
+- AndroidLiquidGlass: <https://github.com/Kyant0/AndroidLiquidGlass>
 
 ## License
 
